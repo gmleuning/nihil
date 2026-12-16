@@ -1,0 +1,10 @@
+[package]
+name = "nihil-core"
+description = "Platform-independent logic for nihil: session folder, settings, Markdown display spans, find and replace, encodings."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
