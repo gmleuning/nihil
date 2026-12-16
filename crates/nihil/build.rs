@@ -6,6 +6,7 @@ use std::path::Path;
 fn main() {
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     println!("cargo:rerun-if-changed=../../assets/logo/nihil.ico");
+    println!("cargo:rerun-if-changed=../../assets/logo/file.ico");
     println!("cargo:rerun-if-changed=nihil.manifest");
     if target != "windows" {
         return;
@@ -19,6 +20,14 @@ fn main() {
         rc.push_str(&format!(
             "1 ICON \"{}\"\n",
             icon.display().to_string().replace('\\', "/")
+        ));
+    }
+    // The icon for files nihil opens: the circle alone. Registered as resource ID 2.
+    let file_icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/logo/file.ico");
+    if file_icon.exists() {
+        rc.push_str(&format!(
+            "2 ICON \"{}\"\n",
+            file_icon.display().to_string().replace('\\', "/")
         ));
     }
     rc.push_str(&format!(

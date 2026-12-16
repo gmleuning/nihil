@@ -12,11 +12,43 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Graphics::GdiPlus::*;
+use windows_sys::Win32::UI::Shell::SHCreateMemStream;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "nihil.Home";
+
+/// The logo at the top of the page, black strokes for light themes and white for dark.
+static LOGO_LIGHT: &[u8] = include_bytes!("../../../assets/logo/home-light.png");
+static LOGO_DARK: &[u8] = include_bytes!("../../../assets/logo/home-dark.png");
+static mut LOGOS: [*mut GpBitmap; 2] = [std::ptr::null_mut(); 2];
+
+/// The logo as a GDI+ image, made once. Its stream stays alive with it, as GDI+ needs.
+fn logo(dark: bool) -> Option<(*mut GpImage, u32, u32)> {
+    let i = dark as usize;
+    unsafe {
+        let slot = &mut *std::ptr::addr_of_mut!(LOGOS[i]);
+        if slot.is_null() {
+            let bytes = if dark { LOGO_DARK } else { LOGO_LIGHT };
+            let stream = SHCreateMemStream(bytes.as_ptr(), bytes.len() as u32);
+            if stream.is_null() {
+                return None;
+            }
+            let mut b = std::ptr::null_mut();
+            if GdipCreateBitmapFromStream(stream, &mut b) != 0 || b.is_null() {
+                return None;
+            }
+            *slot = b;
+        }
+        let img = *slot as *mut GpImage;
+        let (mut w, mut h) = (0u32, 0u32);
+        GdipGetImageWidth(img, &mut w);
+        GdipGetImageHeight(img, &mut h);
+        (w > 0 && h > 0).then_some((img, w, h))
+    }
+}
 
 pub struct Row {
     pub path: PathBuf,
@@ -47,6 +79,8 @@ pub struct State {
     pub scroll: i32,
     pub content_h: i32,
     pub tracking: bool,
+    /// Where the logo goes, in content coordinates.
+    logo: RECT,
     /// Section headings, in content coordinates: (text, top).
     heads: Vec<(String, i32)>,
 }
@@ -185,6 +219,14 @@ pub fn lay_out(wi: usize) {
     st.heads.clear();
     let row_h = s(36);
     let mut y = s(36);
+    st.logo = rect(0, 0, 0, 0);
+    if let Some((_, lw, lh)) = logo(a.dark) {
+        let h = s(84);
+        let w = (h as i64 * lw as i64 / lh as i64) as i32;
+        let x = (r.right - w) / 2;
+        st.logo = rect(x, y, x + w, y + h);
+        y += h + s(44);
+    }
     // Buttons on the first heading's line, at the right.
     let nb = chrome::text_width(hwnd, font, "Open folder") + s(20);
     let nn = chrome::text_width(hwnd, font, "New note") + s(40);
@@ -274,6 +316,13 @@ unsafe fn paint(wi: usize, hdc_out: HDC) {
     {
         let gr = G::new(hdc);
         gr.fill_rect(to_argb(bg), &rect(0, 0, width, height));
+        if st.logo.right > st.logo.left {
+            if let Some((img, _, _)) = logo(a.dark) {
+                let l = off(&st.logo);
+                GdipSetInterpolationMode(gr.g, InterpolationModeHighQualityBicubic);
+                GdipDrawImageRectI(gr.g, img, l.left, l.top, l.right - l.left, l.bottom - l.top);
+            }
+        }
         for (p, r) in &st.items {
             let r = off(r);
             let hot = st.hot == Some(*p);

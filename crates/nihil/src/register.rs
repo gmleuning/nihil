@@ -88,7 +88,10 @@ pub fn register(extensions: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_string_lossy().into_owned();
     let command = format!("\"{exe}\" \"%1\"");
-    let icon = format!("\"{exe}\",0");
+    // Files get the circle alone (icon resource 2); the program itself keeps the full logo,
+    // which comes from the exe. Windows shows the DefaultIcon of whichever key the user's
+    // choice points to (nihil's file type, or Applications\nihil.exe), so both get it.
+    let file_icon = format!("\"{exe}\",-2");
     let app_key = r"Software\Classes\Applications\nihil.exe";
 
     // Capabilities: name, description and file types. Without the description Windows
@@ -102,7 +105,7 @@ pub fn register(extensions: &[String]) -> Result<(), String> {
     )?;
 
     set_string(app_key, Some("FriendlyAppName"), APP_NAME)?;
-    set_string(&format!(r"{app_key}\DefaultIcon"), None, &icon)?;
+    set_string(&format!(r"{app_key}\DefaultIcon"), None, &file_icon)?;
     set_string(&format!(r"{app_key}\shell\open\command"), None, &command)?;
 
     for ext in extensions {
@@ -113,7 +116,7 @@ pub fn register(extensions: &[String]) -> Result<(), String> {
         let pid = progid(&ext);
         let dot = format!(".{ext}");
         set_string(&format!(r"Software\Classes\{pid}"), None, &type_name(&ext))?;
-        set_string(&format!(r"Software\Classes\{pid}\DefaultIcon"), None, &icon)?;
+        set_string(&format!(r"Software\Classes\{pid}\DefaultIcon"), None, &file_icon)?;
         set_string(
             &format!(r"Software\Classes\{pid}\shell\open\command"),
             None,

@@ -6,8 +6,14 @@ The nihil logo is in place.
 - **`nihil.ico`** is made from it: the white background made transparent, trimmed, centred on a
   square canvas and stored at 16, 20, 24, 32, 40, 48, 64 and 256 pixels, 32-bit with transparency.
 
-The build picks up `nihil.ico` automatically (`crates/nihil/build.rs`) and uses it for the
-program, its windows, and the file types nihil registers with Windows.
+- **`file.ico`** is the red circle alone, cut from the same artwork. It is the icon of files
+  nihil opens (the file types it registers with Windows), so they look different from the
+  program itself.
+- **`home-light.png`** and **`home-dark.png`** are the artwork at 480 pixels wide on a
+  transparent background, for the top of the start page; the dark one has white strokes.
+
+The build picks up `nihil.ico` (icon resource 1: the program and its windows) and
+`file.ico` (icon resource 2: registered file types) automatically (`crates/nihil/build.rs`).
 
 To change the logo, replace `logo.png` and regenerate the icon, for example with ImageMagick:
 
