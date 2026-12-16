@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod chrome;
+#[cfg(windows)]
 mod dialogs;
 #[cfg(windows)]
 mod manager;
@@ -169,6 +171,7 @@ mod windows_main {
             let _ = crate::register::register(&settings.files.register_extensions);
         }
 
+        crate::chrome::start_gdiplus();
         crate::ui::register_classes();
         app::install(App::new(settings, settings_path, folder, read_only));
         let a = app();

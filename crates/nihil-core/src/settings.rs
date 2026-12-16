@@ -37,6 +37,7 @@ pub struct Settings {
     pub markdown: Markdown,
     pub status_bar: StatusBar,
     pub toolbar: Toolbar,
+    pub menus: Vec<MenuDef>,
     pub find: Find,
     pub styles: Vec<StyleDef>,
     pub shortcuts: BTreeMap<String, Vec<String>>,
@@ -152,6 +153,34 @@ pub struct StatusBar {
 #[serde(default, deny_unknown_fields)]
 pub struct Toolbar {
     pub visible: bool,
+    pub buttons: Vec<String>,
+}
+
+/// A dropdown menu at the left of the command bar.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MenuDef {
+    pub name: String,
+    pub items: Vec<String>,
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+pub fn default_menus() -> Vec<MenuDef> {
+    vec![
+        MenuDef {
+            name: "File".into(),
+            items: strings(&[
+                "new_tab", "open", "save", "save_as", "-", "session_manager", "-", "close_tab",
+            ]),
+        },
+        MenuDef {
+            name: "Edit".into(),
+            items: strings(&["undo", "redo", "-", "find", "replace", "go_to_line"]),
+        },
+    ]
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -188,6 +217,7 @@ impl Default for Settings {
             markdown: Markdown::default(),
             status_bar: StatusBar::default(),
             toolbar: Toolbar::default(),
+            menus: default_menus(),
             find: Find::default(),
             styles: default_styles(),
             shortcuts,
@@ -358,7 +388,21 @@ impl Default for StatusBar {
 
 impl Default for Toolbar {
     fn default() -> Self {
-        Toolbar { visible: true }
+        Toolbar {
+            visible: true,
+            buttons: strings(&[
+                "styles_menu",
+                "|",
+                "bold",
+                "italic",
+                "|",
+                "bulleted_list",
+                "numbered_list",
+                "|",
+                "insert_link",
+                "clear_formatting",
+            ]),
+        }
     }
 }
 
@@ -447,6 +491,24 @@ impl Settings {
                     s.theme.mode
                 ),
             );
+        }
+        for m in &s.menus {
+            if let Err(ids) = crate::menus::parse_items(&m.items) {
+                for id in ids {
+                    bad(
+                        &format!("\"{id}\""),
+                        format!("menu \"{}\": \"{id}\" is not an action", m.name),
+                    );
+                }
+            }
+        }
+        if let Err(ids) = crate::menus::parse_toolbar(&s.toolbar.buttons) {
+            for id in ids {
+                bad(
+                    &format!("\"{id}\""),
+                    format!("toolbar: \"{id}\" is not an action"),
+                );
+            }
         }
         if !["tab", "window"].contains(&s.files.open_in.as_str()) {
             bad(
@@ -749,6 +811,16 @@ mod tests {
                 a.id()
             );
         }
+    }
+
+    #[test]
+    fn unknown_menu_and_toolbar_ids_name_their_line() {
+        let e = Settings::parse("[toolbar]\nbuttons = [\"bold\", \"bolt\"]\n").unwrap_err();
+        assert_eq!(e[0].line, Some(2));
+        let e = Settings::parse("[[menus]]\nname = \"X\"\nitems = [\"sav\"]\n").unwrap_err();
+        assert_eq!(e[0].line, Some(3));
+        let s = Settings::parse("menus = []\n").unwrap();
+        assert!(s.menus.is_empty());
     }
 
     #[test]

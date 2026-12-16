@@ -2,7 +2,7 @@
 
 The nihil logo is in place.
 
-- **`logo.png`** is the original artwork (3000 × 1373, a red circle above two black strokes).
+- **`logo.png`** is the original artwork (1353 × 816, a red circle above two bold black strokes).
 - **`nihil.ico`** is made from it: the white background made transparent, trimmed, centred on a
   square canvas and stored at 16, 20, 24, 32, 40, 48, 64 and 256 pixels, 32-bit with transparency.
 

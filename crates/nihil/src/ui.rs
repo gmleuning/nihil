@@ -1,9 +1,11 @@
 //! The main window: tab bar, formatting toolbar, find bar, editor area and status bar.
 
 use crate::app::{app, FindMode};
+use crate::chrome::{self, Chrome, Hit};
 use crate::win::*;
 use nihil_core::actions::Action;
 use nihil_core::index::WindowState;
+use nihil_core::menus::Entry;
 use nihil_core::settings::Binding;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -19,11 +21,6 @@ pub const MAIN_CLASS: &str = "nihil.Main";
 const TIMER_TICK: usize = 1;
 
 // Control ids.
-const ID_TABS: usize = 100;
-const ID_NEW: usize = 101;
-const ID_SESSION: usize = 102;
-const ID_STATUS: usize = 103;
-const ID_TOOL_FIRST: usize = 200;
 const ID_FIND_EDIT: usize = 300;
 const ID_REPLACE_EDIT: usize = 301;
 const ID_CASE: usize = 302;
@@ -41,22 +38,9 @@ const ID_RESULTS: usize = 312;
 const MENU_ACTION: usize = 1000;
 const MENU_STYLE: usize = 3000;
 
-const TOOLBAR: &[(&str, Option<Action>)] = &[
-    ("Styles", Some(Action::StylesMenu)),
-    ("B", Some(Action::Bold)),
-    ("I", Some(Action::Italic)),
-    ("\u{2022} List", Some(Action::BulletedList)),
-    ("1. List", Some(Action::NumberedList)),
-    ("Link", Some(Action::InsertLink)),
-    ("Clear", Some(Action::ClearFormatting)),
-];
 
 pub struct Controls {
-    pub tabs: HWND,
-    pub new_btn: HWND,
-    pub session_btn: HWND,
-    pub toolbar: Vec<HWND>,
-    pub status: HWND,
+    pub chrome: Chrome,
     pub find_label: HWND,
     pub find_edit: HWND,
     pub replace_label: HWND,
@@ -70,8 +54,11 @@ pub struct Controls {
     pub font: HFONT,
     #[allow(dead_code)]
     pub bold_font: HFONT,
-    pub menu: HMENU,
-    pub drag_from: Option<usize>,
+    /// Backgrounds for the find bar's labels and boxes, matching the theme.
+    pub bar_brush: HBRUSH,
+    pub edit_brush: HBRUSH,
+    /// The flat find-bar button under the mouse.
+    pub hover_btn: HWND,
 }
 
 fn scale(hwnd: HWND, px: i32) -> i32 {
@@ -139,29 +126,6 @@ pub fn create_window(state: Option<&WindowState>) -> (HWND, Controls) {
         set_font(h, font);
         h
     };
-    let tabs = mk(
-        "SysTabControl32",
-        "",
-        TCS_FOCUSNEVER | WS_CLIPSIBLINGS | TCS_TOOLTIPS,
-        ID_TABS,
-    );
-    unsafe { SetWindowSubclass(tabs, Some(tabs_proc), 1, 0) };
-    let new_btn = mk("BUTTON", "+", BS_PUSHBUTTON as u32, ID_NEW);
-    let session_btn = mk("BUTTON", "Session", BS_PUSHBUTTON as u32, ID_SESSION);
-    let toolbar: Vec<HWND> = TOOLBAR
-        .iter()
-        .enumerate()
-        .map(|(i, (t, _))| {
-            mk(
-                "BUTTON",
-                t,
-                BS_PUSHBUTTON as u32 | BS_FLAT as u32,
-                ID_TOOL_FIRST + i,
-            )
-        })
-        .collect();
-    set_font(toolbar[1], bold_font);
-    let status = mk("msctls_statusbar32", "", SBARS_SIZEGRIP, ID_STATUS);
     let find_label = mk("STATIC", "Find", SS_CENTERIMAGE, 0);
     let edit_style =
         (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_TABSTOP | WS_BORDER;
@@ -179,14 +143,18 @@ pub fn create_window(state: Option<&WindowState>) -> (HWND, Controls) {
         check("Wrap around", ID_WRAP),
         check("Regex", ID_REGEX),
     ];
-    let btn = |t: &str, id| (mk("BUTTON", t, BS_PUSHBUTTON as u32 | WS_TABSTOP, id), id);
+    let btn = |t: &str, id| {
+        let h = mk("BUTTON", t, BS_OWNERDRAW as u32 | WS_TABSTOP, id);
+        unsafe { SetWindowSubclass(h, Some(flat_button_proc), 5, 0) };
+        (h, id)
+    };
     let buttons = vec![
-        btn("\u{2191}", ID_PREV),
-        btn("\u{2193}", ID_NEXT),
+        btn("Previous", ID_PREV),
+        btn("Next", ID_NEXT),
         btn("Replace", ID_REPLACE),
         btn("Replace all", ID_REPLACE_ALL),
         btn("All tabs", ID_ALL_TABS),
-        btn("\u{00D7}", ID_FIND_CLOSE),
+        btn("Close", ID_FIND_CLOSE),
     ];
     let match_label = mk("STATIC", "", SS_CENTERIMAGE | SS_ENDELLIPSIS, 0);
     let results = mk(
@@ -196,12 +164,16 @@ pub fn create_window(state: Option<&WindowState>) -> (HWND, Controls) {
         ID_RESULTS,
     );
     unsafe { SetWindowSubclass(results, Some(results_proc), 4, 0) };
+    let (cfont, small_font) = chrome::make_fonts(hwnd);
+    let chrome = Chrome {
+        tip: chrome::create_tips(hwnd),
+        font: cfont,
+        small_font,
+        active: true,
+        ..Default::default()
+    };
     let c = Controls {
-        tabs,
-        new_btn,
-        session_btn,
-        toolbar,
-        status,
+        chrome,
         find_label,
         find_edit,
         replace_label,
@@ -212,10 +184,21 @@ pub fn create_window(state: Option<&WindowState>) -> (HWND, Controls) {
         results,
         font,
         bold_font,
-        menu: std::ptr::null_mut(),
-        drag_from: None,
+        bar_brush: std::ptr::null_mut(),
+        edit_brush: std::ptr::null_mut(),
+        hover_btn: std::ptr::null_mut(),
     };
     unsafe {
+        // Drop the Windows title bar: the tab strip takes its place (see WM_NCCALCSIZE).
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
         DragAcceptFiles(hwnd, 1);
         SetTimer(hwnd, TIMER_TICK, 250, None);
     }
@@ -309,7 +292,42 @@ pub fn apply_theme(wi: usize) {
     let dark: i32 = a.dark as i32;
     // DWMWA_USE_IMMERSIVE_DARK_MODE
     unsafe { DwmSetWindowAttribute(hwnd, 20, &dark as *const _ as _, 4) };
-    unsafe { InvalidateRect(hwnd, std::ptr::null(), 1) };
+    set_menu_theme(a.dark);
+    let col = chrome::colors();
+    let ui = &mut a.windows[wi].ui;
+    unsafe {
+        for b in [ui.bar_brush, ui.edit_brush] {
+            if !b.is_null() {
+                DeleteObject(b as _);
+            }
+        }
+        ui.bar_brush = CreateSolidBrush(chrome::cref(col.bar));
+        ui.edit_brush = CreateSolidBrush(chrome::cref(0x1F1F1F));
+        InvalidateRect(hwnd, std::ptr::null(), 1);
+        for (h, _) in &ui.buttons {
+            InvalidateRect(*h, std::ptr::null(), 1);
+        }
+    }
+}
+
+/// Popup menus follow the theme. Windows only offers this through uxtheme's unnamed
+/// SetPreferredAppMode (ordinal 135) and FlushMenuThemes (136); missing ones are skipped.
+fn set_menu_theme(dark: bool) {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    unsafe {
+        let lib = LoadLibraryW(wide("uxtheme.dll").as_ptr());
+        if lib.is_null() {
+            return;
+        }
+        if let Some(f) = GetProcAddress(lib, 135 as _) {
+            let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            f(if dark { 2 } else { 3 });
+        }
+        if let Some(f) = GetProcAddress(lib, 136 as _) {
+            let f: unsafe extern "system" fn() = std::mem::transmute(f);
+            f();
+        }
+    }
 }
 
 // ---- layout --------------------------------------------------------------------------------------
@@ -318,63 +336,15 @@ pub fn layout(wi: usize) {
     let a = app();
     let Some(w) = a.windows.get(wi) else { return };
     let hwnd = w.hwnd;
-    let c = &w.ui;
     let r = client_rect(hwnd);
     let (width, height) = (r.right, r.bottom);
     let s = |px| scale(hwnd, px);
-    let mut y = 0;
-
-    // Tab bar with its two buttons.
-    // Only the row of tabs is shown, not the tab control's empty page below it.
-    let mut ir = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    let row_h = if send(c.tabs, TCM_GETITEMRECT, 0, &mut ir as *mut _ as isize) != 0 {
-        ir.bottom + s(1)
-    } else {
-        s(24)
-    };
-    let tab_h = row_h.max(s(22));
-    let btn_w = s(30);
-    let session_w = s(70);
-    move_window(c.tabs, 0, y + s(2), width - btn_w - session_w - s(8), tab_h);
-    move_window(
-        c.new_btn,
-        width - btn_w - session_w - s(6),
-        y + s(3),
-        btn_w,
-        tab_h - s(4),
-    );
-    move_window(
-        c.session_btn,
-        width - session_w - s(2),
-        y + s(3),
-        session_w,
-        tab_h - s(4),
-    );
-    y += tab_h + s(4);
-
-    // Formatting toolbar.
-    let show_tb = a.settings.toolbar.visible;
-    let mut x = s(4);
-    for (i, b) in c.toolbar.iter().enumerate() {
-        show(*b, show_tb);
-        let bw = s(if i == 0 {
-            70
-        } else if i <= 2 {
-            28
-        } else {
-            56
-        });
-        move_window(*b, x, y, bw, s(24));
-        x += bw + s(2);
-    }
-    if show_tb {
-        y += s(28);
-    }
+    let (top, status_top) = chrome::layout(wi, width, height);
+    let a = app();
+    let w = &a.windows[wi];
+    let c = &w.ui;
+    let mut y = top;
+    unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
 
     // Find bar.
     let fv = w.find_visible;
@@ -442,27 +412,7 @@ pub fn layout(wi: usize) {
         }
     }
 
-    // Status bar.
-    let mut bottom = height;
-    let sb = a.settings.status_bar.visible;
-    show(c.status, sb);
-    if sb {
-        send(c.status, WM_SIZE, 0, 0);
-        let mut sr = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        unsafe { GetWindowRect(c.status, &mut sr) };
-        bottom -= sr.bottom - sr.top;
-        let widths = [s(120), s(240), s(330), s(380), s(500), s(620), -1];
-        let mut parts = widths;
-        let n = parts.len();
-        // Let the message part take what is left.
-        parts[n - 1] = -1;
-        send(c.status, SB_SETPARTS, n, parts.as_ptr() as isize);
-    }
+    let mut bottom = status_top;
 
     // Find-in-all-tabs results.
     show(c.results, w.results_visible);
@@ -486,242 +436,146 @@ pub fn layout(wi: usize) {
 pub fn refresh_tabs(wi: usize) {
     let a = app();
     let w = &a.windows[wi];
-    let tabs = w.ui.tabs;
-    send(tabs, TCM_DELETEALLITEMS, 0, 0);
-    for (i, t) in w.tabs.iter().enumerate() {
-        let mut label = wide(&t.label());
-        let item = TCITEMW {
-            mask: TCIF_TEXT,
-            dwState: 0,
-            dwStateMask: 0,
-            pszText: label.as_mut_ptr(),
-            cchTextMax: 0,
-            iImage: -1,
-            lParam: 0,
-        };
-        send(tabs, TCM_INSERTITEMW, i, &item as *const _ as isize);
-    }
-    send(tabs, TCM_SETCURSEL, w.active, 0);
     if let Some(t) = w.tabs.get(w.active) {
         set_text(w.hwnd, &format!("{} - nihil", t.label()));
     }
-}
-
-unsafe extern "system" fn tabs_proc(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-    _id: usize,
-    _data: usize,
-) -> LRESULT {
-    let hit = |lp: LPARAM| {
-        let mut ht = TCHITTESTINFO {
-            pt: POINT {
-                x: (lp & 0xFFFF) as i16 as i32,
-                y: ((lp >> 16) & 0xFFFF) as i16 as i32,
-            },
-            flags: 0,
-        };
-        send(hwnd, TCM_HITTEST, 0, &mut ht as *mut _ as isize)
-    };
-    let parent = GetParent(hwnd);
-    match msg {
-        WM_LBUTTONDOWN => {
-            let i = hit(lp);
-            if let Some(wi) = app().win_index(parent) {
-                if i >= 0 {
-                    app().windows[wi].ui.drag_from = Some(i as usize);
-                    SetCapture(hwnd);
-                    app().activate(wi, i as usize);
-                }
-            }
-            return 0;
-        }
-        WM_MOUSEMOVE => {
-            if let Some(wi) = app().win_index(parent) {
-                if let Some(from) = app().windows[wi].ui.drag_from {
-                    let i = hit(lp);
-                    if i >= 0 && i as usize != from {
-                        app().move_tab(wi, from, i as usize);
-                        app().windows[wi].ui.drag_from = Some(i as usize);
-                    }
-                }
-            }
-        }
-        WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            if let Some(wi) = app().win_index(parent) {
-                app().windows[wi].ui.drag_from = None;
-            }
-            if msg == WM_LBUTTONUP {
-                ReleaseCapture();
-            }
-        }
-        WM_MBUTTONUP => {
-            // Middle click closes a tab, as in Notepad.
-            let i = hit(lp);
-            if let (Some(wi), true) = (app().win_index(parent), i >= 0) {
-                app().close_tab(wi, i as usize);
-            }
-            return 0;
-        }
-        _ => {}
-    }
-    DefSubclassProc(hwnd, msg, wp, lp)
+    layout(wi);
 }
 
 // ---- menus ------------------------------------------------------------------------------------------
 
+/// Settings changed: menus are built when opened, so only the layout needs redoing.
 pub fn rebuild_menu(wi: usize) {
+    layout(wi);
+}
+
+fn is_checked(wi: usize, act: Action) -> bool {
     let a = app();
-    let w = &mut a.windows[wi];
+    let t = a.windows[wi].tabs.get(a.windows[wi].active);
+    let f = a.index.find;
+    match act {
+        Action::ToggleWordWrap => t.is_some_and(|t| t.word_wrap),
+        Action::ToggleToolbar => a.settings.toolbar.visible,
+        Action::ToggleStatusBar => a.settings.status_bar.visible,
+        Action::ToggleMatchCase => f.match_case,
+        Action::ToggleWholeWord => f.whole_word,
+        Action::ToggleWrapAround => f.wrap_around,
+        Action::ToggleRegex => f.regex,
+        Action::ToggleMarkdownView => t.is_some_and(|t| t.view == crate::render::View::Formatted),
+        _ => false,
+    }
+}
+
+fn append_entries(wi: usize, menu: HMENU, entries: &[Entry]) {
+    let a = app();
     unsafe {
-        let old = w.ui.menu;
-        let bar = CreateMenu();
-        let item = |menu: HMENU, act: Action| {
-            let label = match a.keymap.label(Binding::Action(act)) {
-                Some(k) => format!("{}\t{}", act.label(), k),
-                None => act.label().to_string(),
-            };
-            let l = wide(&label);
-            AppendMenuW(menu, MF_STRING, MENU_ACTION + act as usize, l.as_ptr());
-        };
-        let sep = |menu: HMENU| {
-            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        };
-        let sub = |name: &str, f: &dyn Fn(HMENU)| {
-            let m = CreatePopupMenu();
-            f(m);
-            let n = wide(name);
-            AppendMenuW(bar, MF_POPUP, m as usize, n.as_ptr());
-        };
-        use Action::*;
-        sub("&File", &|m| {
-            for x in [NewTab, NewWindow, Open, Save, SaveAs, SaveAll] {
-                item(m, x);
+        for e in entries {
+            match e {
+                Entry::Separator => {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                }
+                Entry::Action(act) => {
+                    let label = match a.keymap.label(Binding::Action(*act)) {
+                        Some(k) => format!("{}\t{}", act.label(), k),
+                        None => act.label().to_string(),
+                    };
+                    let l = wide(&label);
+                    let flags = if is_checked(wi, *act) { MF_CHECKED } else { 0 };
+                    AppendMenuW(
+                        menu,
+                        MF_STRING | flags,
+                        MENU_ACTION + *act as usize,
+                        l.as_ptr(),
+                    );
+                }
+                Entry::Styles => {
+                    let styles = CreatePopupMenu();
+                    for (i, st) in a.settings.styles.iter().enumerate() {
+                        let label = match a.keymap.label(Binding::Style(i)) {
+                            Some(k) => format!("{}\t{}", st.name, k),
+                            None => st.name.clone(),
+                        };
+                        let l = wide(&label);
+                        AppendMenuW(styles, MF_STRING, MENU_STYLE + i, l.as_ptr());
+                    }
+                    let n = wide("Styles");
+                    AppendMenuW(menu, MF_POPUP, styles as usize, n.as_ptr());
+                }
             }
-            sep(m);
-            for x in [SessionManager, ReopenClosedTab, OpenSessionFolder] {
-                item(m, x);
-            }
-            sep(m);
-            for x in [CloseTab, CloseWindow, Exit] {
-                item(m, x);
-            }
-        });
-        sub("&Edit", &|m| {
-            for x in [Undo, Redo] {
-                item(m, x);
-            }
-            sep(m);
-            for x in [Cut, Copy, Paste, SelectAll] {
-                item(m, x);
-            }
-            sep(m);
-            for x in [
-                Find,
-                FindNext,
-                FindPrevious,
-                Replace,
-                ReplaceAll,
-                FindInAllTabs,
-                GoToLine,
-            ] {
-                item(m, x);
-            }
-            let opts = CreatePopupMenu();
-            for x in [
-                ToggleMatchCase,
-                ToggleWholeWord,
-                ToggleWrapAround,
-                ToggleRegex,
-            ] {
-                item(opts, x);
-            }
-            let n = wide("Find options");
-            AppendMenuW(m, MF_POPUP, opts as usize, n.as_ptr());
-        });
-        sub("F&ormat", &|m| {
-            let styles = CreatePopupMenu();
-            for (i, st) in a.settings.styles.iter().enumerate() {
-                let label = match a.keymap.label(Binding::Style(i)) {
-                    Some(k) => format!("{}\t{}", st.name, k),
-                    None => st.name.clone(),
-                };
-                let l = wide(&label);
-                AppendMenuW(styles, MF_STRING, MENU_STYLE + i, l.as_ptr());
-            }
-            let n = wide("Styles");
-            AppendMenuW(m, MF_POPUP, styles as usize, n.as_ptr());
-            for x in [
-                Bold,
-                Italic,
-                BulletedList,
-                NumberedList,
-                InsertLink,
-                ClearFormatting,
-            ] {
-                item(m, x);
-            }
-            sep(m);
-            for x in [FoldSection, UnfoldSection, FoldAll, UnfoldAll] {
-                item(m, x);
-            }
-        });
-        sub("&View", &|m| {
-            for x in [
-                ToggleMarkdownView,
-                ToggleWordWrap,
-                ToggleToolbar,
-                ToggleStatusBar,
-                CycleCount,
-            ] {
-                item(m, x);
-            }
-            sep(m);
-            for x in [ZoomIn, ZoomOut, ZoomReset] {
-                item(m, x);
-            }
-            sep(m);
-            for x in [
-                NextTab,
-                PreviousTab,
-                MoveTabLeft,
-                MoveTabRight,
-                MoveTabToNewWindow,
-            ] {
-                item(m, x);
-            }
-            sep(m);
-            for x in [CycleEncoding, CycleLineEnding] {
-                item(m, x);
-            }
-        });
-        sub("&Settings", &|m| {
-            for x in [OpenSettings, WriteDefaultSettings] {
-                item(m, x);
-            }
-            sep(m);
-            for x in [RegisterWithWindows, OpenDefaultApps] {
-                item(m, x);
-            }
-        });
-        SetMenu(w.hwnd, bar);
-        w.ui.menu = bar;
-        if !old.is_null() {
-            DestroyMenu(old);
         }
     }
 }
 
-fn check_menu(menu: HMENU, act: Action, on: bool) {
-    unsafe {
-        CheckMenuItem(
-            menu,
-            (MENU_ACTION + act as usize) as u32,
-            if on { MF_CHECKED } else { MF_UNCHECKED },
-        )
+/// The entries of every dropdown, as the settings file gives them.
+fn dropdowns() -> Vec<Vec<Entry>> {
+    app()
+        .settings
+        .menus
+        .iter()
+        .map(|m| nihil_core::menus::parse_items(&m.items).unwrap_or_default())
+        .collect()
+}
+
+/// Opens a dropdown or the settings menu under its button and runs the choice.
+pub fn open_menu(wi: usize, which: Hit) {
+    let Some(r) = chrome::rect_of(wi, which) else {
+        return;
     };
+    let hwnd = app().windows[wi].hwnd;
+    let menu = unsafe { CreatePopupMenu() };
+    let downs = dropdowns();
+    match which {
+        Hit::Menu(i) => {
+            if let Some(entries) = downs.get(i) {
+                append_entries(wi, menu, entries);
+            }
+        }
+        _ => {
+            // The settings menu: its own group first, then every other group as a submenu.
+            for (name, entries) in nihil_core::menus::settings_menu(&downs) {
+                if name == "Settings" {
+                    append_entries(wi, menu, &entries);
+                    unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null()) };
+                } else {
+                    let sub = unsafe { CreatePopupMenu() };
+                    append_entries(wi, sub, &entries);
+                    let n = wide(name);
+                    unsafe { AppendMenuW(menu, MF_POPUP, sub as usize, n.as_ptr()) };
+                }
+            }
+        }
+    }
+    let right = which == Hit::Settings;
+    let mut pt = POINT {
+        x: if right { r.right } else { r.left },
+        y: r.bottom + scale(hwnd, 2),
+    };
+    app().windows[wi].ui.chrome.pressed = Some(which);
+    unsafe {
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+        ClientToScreen(hwnd, &mut pt);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_TOPALIGN | if right { TPM_RIGHTALIGN } else { TPM_LEFTALIGN },
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        if let Some(w) = app().windows.get_mut(wi) {
+            w.ui.chrome.pressed = None;
+            w.ui.chrome.hot = None;
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+        if cmd > 0 {
+            on_command(wi, cmd as usize, 0, std::ptr::null_mut());
+            if let Some(ed) = app().active_editor(wi) {
+                SetFocus(ed.hwnd);
+            }
+        }
+    }
 }
 
 pub fn styles_popup(wi: usize) {
@@ -733,18 +587,31 @@ pub fn styles_popup(wi: usize) {
             let l = wide(&st.name);
             AppendMenuW(m, MF_STRING, MENU_STYLE + i, l.as_ptr());
         }
-        let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
+        // Under the styles button if the toolbar has one, else at the left of the bar.
+        let tool = a.windows[wi]
+            .ui
+            .chrome
+            .tools
+            .iter()
+            .position(|t| *t == Action::StylesMenu);
+        let r = tool
+            .and_then(|i| chrome::rect_of(wi, Hit::Tool(i)))
+            .unwrap_or(RECT {
+                left: scale(hwnd, 8),
+                top: 0,
+                right: 0,
+                bottom: a.windows[wi].ui.chrome.title_h + a.windows[wi].ui.chrome.bar_h,
+            });
+        let mut pt = POINT {
+            x: r.left,
+            y: r.bottom + scale(hwnd, 2),
         };
-        GetWindowRect(a.windows[wi].ui.toolbar[0], &mut r);
+        ClientToScreen(hwnd, &mut pt);
         let cmd = TrackPopupMenu(
             m,
             TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
-            r.left,
-            r.bottom,
+            pt.x,
+            pt.y,
             0,
             hwnd,
             std::ptr::null(),
@@ -759,32 +626,18 @@ pub fn styles_popup(wi: usize) {
 // ---- status bar ---------------------------------------------------------------------------------------
 
 pub fn set_status_parts(wi: usize, parts: &[String]) {
-    let a = app();
-    let sb = a.windows[wi].ui.status;
-    for (i, p) in parts.iter().enumerate() {
-        let w = wide(p);
-        send(sb, SB_SETTEXTW, i, w.as_ptr() as isize);
-    }
-}
-
-fn status_click(wi: usize, x: i32) {
-    let sb = app().windows[wi].ui.status;
-    let mut edges = [0i32; 8];
-    let n = send(sb, SB_GETPARTS, edges.len(), edges.as_mut_ptr() as isize) as usize;
-    let part = edges[..n]
-        .iter()
-        .position(|e| *e < 0 || x < *e)
-        .unwrap_or(n);
-    let action = match part {
-        1 => Some(Action::CycleCount),
-        2 => Some(Action::ToggleMarkdownView),
-        3 => Some(Action::ZoomReset),
-        4 => Some(Action::CycleLineEnding),
-        5 => Some(Action::CycleEncoding),
-        _ => None,
-    };
-    if let Some(act) = action {
-        app().run(wi, act);
+    let w = &mut app().windows[wi];
+    if w.ui.chrome.status_parts != parts {
+        w.ui.chrome.status_parts = parts.to_vec();
+        let c = &w.ui.chrome;
+        let r = client_rect(w.hwnd);
+        let sr = RECT {
+            left: 0,
+            top: c.status_top,
+            right: r.right,
+            bottom: r.bottom,
+        };
+        unsafe { InvalidateRect(w.hwnd, &sr, 0) };
     }
 }
 
@@ -1079,7 +932,149 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             layout(wi);
             0
         }
+        // No Windows title bar: keep the resize borders but give the top to the tab strip.
+        WM_NCCALCSIZE if wp != 0 => {
+            let p = &mut *(lp as *mut NCCALCSIZE_PARAMS);
+            let top = p.rgrc[0].top;
+            let r = DefWindowProcW(hwnd, msg, wp, lp);
+            p.rgrc[0].top = top;
+            if chrome::is_maximized(hwnd) {
+                // A maximised window hangs its frame off-screen; keep the tabs on it.
+                p.rgrc[0].top += chrome::frame_thickness(hwnd);
+            }
+            r
+        }
+        WM_NCHITTEST => {
+            let r = DefWindowProcW(hwnd, msg, wp, lp);
+            if r != HTCLIENT as isize {
+                return r;
+            }
+            let mut pt = POINT {
+                x: (lp & 0xFFFF) as i16 as i32,
+                y: ((lp >> 16) & 0xFFFF) as i16 as i32,
+            };
+            ScreenToClient(hwnd, &mut pt);
+            chrome::nc_hit_test(wi, hwnd, pt.x, pt.y) as isize
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            chrome::paint(wi, hdc);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = xy(lp);
+            chrome::track_leave(hwnd, wi);
+            let h = chrome::hit(wi, x, y);
+            if let Some(from) = app().windows[wi].ui.chrome.drag_from {
+                if let Some(Hit::Tab(to) | Hit::TabClose(to)) = h {
+                    if to != from {
+                        app().move_tab(wi, from, to);
+                        app().windows[wi].ui.chrome.drag_from = Some(to);
+                    }
+                }
+            }
+            chrome::set_hot(wi, h);
+            0
+        }
+        WM_MOUSELEAVE => {
+            app().windows[wi].ui.chrome.tracking = false;
+            chrome::set_hot(wi, None);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = xy(lp);
+            match chrome::hit(wi, x, y) {
+                Some(Hit::Tab(i)) => {
+                    app().activate(wi, i);
+                    app().windows[wi].ui.chrome.drag_from = Some(i);
+                    SetCapture(hwnd);
+                }
+                Some(h @ (Hit::Menu(_) | Hit::Settings)) => open_menu(wi, h),
+                Some(h) => {
+                    let tool = match h {
+                        Hit::Tool(i) => app().windows[wi].ui.chrome.tools.get(i).copied(),
+                        _ => None,
+                    };
+                    if tool == Some(Action::StylesMenu) {
+                        app().windows[wi].ui.chrome.pressed = Some(h);
+                        styles_popup(wi);
+                        app().windows[wi].ui.chrome.pressed = None;
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    } else {
+                        app().windows[wi].ui.chrome.pressed = Some(h);
+                        SetCapture(hwnd);
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                }
+                None => {}
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = xy(lp);
+            let pressed = app().windows[wi].ui.chrome.pressed.take();
+            app().windows[wi].ui.chrome.drag_from = None;
+            ReleaseCapture();
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            if let Some(h) = pressed {
+                if chrome::hit(wi, x, y) == Some(h) {
+                    chrome_click(wi, h);
+                }
+            }
+            0
+        }
+        WM_MBUTTONUP => {
+            let (x, y) = xy(lp);
+            if let Some(Hit::Tab(i) | Hit::TabClose(i)) = chrome::hit(wi, x, y) {
+                // Middle click closes a tab, as in Notepad.
+                app().close_tab(wi, i);
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            if let Some(w) = app().windows.get_mut(wi) {
+                w.ui.chrome.drag_from = None;
+                if w.ui.chrome.pressed.take().is_some() {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+            }
+            0
+        }
+        // Alt plus a menu's first letter opens it, as a menu bar would.
+        WM_SYSCOMMAND if (wp & 0xFFF0) == SC_KEYMENU as usize && lp > 0 && lp != 0x20 => {
+            let ch = char::from_u32(lp as u32).map(|c| c.to_ascii_lowercase());
+            let found = app().settings.menus.iter().position(|m| {
+                m.name.chars().next().map(|c| c.to_ascii_lowercase()) == ch
+            });
+            match found {
+                Some(i) => open_menu(wi, Hit::Menu(i)),
+                None => open_menu(wi, Hit::Settings),
+            }
+            0
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let hdc = wp as HDC;
+            let col = chrome::colors();
+            SetTextColor(hdc, chrome::cref(col.text));
+            SetBkColor(hdc, chrome::cref(col.bar));
+            app().windows[wi].ui.bar_brush as LRESULT
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if app().dark => {
+            let hdc = wp as HDC;
+            SetTextColor(hdc, chrome::cref(0xFFFFFF));
+            SetBkColor(hdc, chrome::cref(0x1F1F1F));
+            app().windows[wi].ui.edit_brush as LRESULT
+        }
+        WM_DRAWITEM => {
+            draw_flat_button(wi, &*(lp as *const DRAWITEMSTRUCT));
+            1
+        }
         WM_ACTIVATE => {
+            app().windows[wi].ui.chrome.active = (wp & 0xFFFF) != 0;
+            InvalidateRect(hwnd, std::ptr::null(), 0);
             if (wp & 0xFFFF) != 0 {
                 app().last_window = app().windows[wi].id;
                 if let Some(ed) = app().active_editor(wi) {
@@ -1110,38 +1105,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_NOTIFY => {
             let hdr = &*(lp as *const NMHDR);
             let a = app();
-            if hdr.hwndFrom == a.windows[wi].ui.tabs && hdr.code == TCN_SELCHANGE {
-                let i = send(hdr.hwndFrom, TCM_GETCURSEL, 0, 0);
-                if i >= 0 {
-                    a.activate(wi, i as usize);
-                }
-            } else if hdr.hwndFrom == a.windows[wi].ui.status && hdr.code == NM_CLICK {
-                let nm = &*(lp as *const NMMOUSE);
-                status_click(wi, nm.pt.x);
+            if hdr.code == TTN_GETDISPINFOW {
+                chrome::on_tip_text(wi, lp);
             } else if hdr.code == crate::richedit::EN_SELCHANGE {
                 if let Some((w2, t2)) = a.find_editor(hdr.hwndFrom) {
                     a.on_selection_change(w2, t2);
                 }
             }
-            0
-        }
-        WM_INITMENUPOPUP => {
-            let a = app();
-            let m = a.windows[wi].ui.menu;
-            let t = a.windows[wi].tabs.get(a.windows[wi].active);
-            let f = a.index.find;
-            check_menu(m, Action::ToggleWordWrap, t.is_some_and(|t| t.word_wrap));
-            check_menu(m, Action::ToggleToolbar, a.settings.toolbar.visible);
-            check_menu(m, Action::ToggleStatusBar, a.settings.status_bar.visible);
-            check_menu(m, Action::ToggleMatchCase, f.match_case);
-            check_menu(m, Action::ToggleWholeWord, f.whole_word);
-            check_menu(m, Action::ToggleWrapAround, f.wrap_around);
-            check_menu(m, Action::ToggleRegex, f.regex);
-            check_menu(
-                m,
-                Action::ToggleMarkdownView,
-                t.is_some_and(|t| t.view == crate::render::View::Formatted),
-            );
             0
         }
         WM_DROPFILES => {
@@ -1224,16 +1194,6 @@ fn on_command(wi: usize, id: usize, code: u32, ctl: HWND) {
         }
     }
     match id {
-        ID_NEW if code == BN_CLICKED => a.run(wi, Action::NewTab),
-        ID_SESSION if code == BN_CLICKED => a.run(wi, Action::SessionManager),
-        i if (ID_TOOL_FIRST..ID_TOOL_FIRST + TOOLBAR.len()).contains(&i) && code == BN_CLICKED => {
-            if let Some(act) = TOOLBAR[i - ID_TOOL_FIRST].1 {
-                a.run(wi, act);
-                if let Some(ed) = a.active_editor(wi) {
-                    unsafe { SetFocus(ed.hwnd) };
-                }
-            }
-        }
         ID_FIND_EDIT if code == EN_CHANGE as u32 => a.update_match_count(wi),
         ID_CASE | ID_WORD | ID_WRAP | ID_REGEX if code == BN_CLICKED => {
             let on = send(ctl, BM_GETCHECK, 0, 0) == 1;
@@ -1260,4 +1220,170 @@ fn on_command(wi: usize, id: usize, code: u32, ctl: HWND) {
         }
         _ => {}
     }
+}
+
+fn xy(lp: LPARAM) -> (i32, i32) {
+    (
+        (lp & 0xFFFF) as i16 as i32,
+        ((lp >> 16) & 0xFFFF) as i16 as i32,
+    )
+}
+
+/// A click on something in the chrome, released over the same thing.
+fn chrome_click(wi: usize, h: Hit) {
+    let a = app();
+    let hwnd = a.windows[wi].hwnd;
+    let refocus = |wi: usize| {
+        if let Some(ed) = app().active_editor(wi) {
+            unsafe { SetFocus(ed.hwnd) };
+        }
+    };
+    unsafe {
+        match h {
+            Hit::TabClose(i) => a.close_tab(wi, i),
+            Hit::NewTab => a.run(wi, Action::NewTab),
+            Hit::Minimize => {
+                ShowWindow(hwnd, SW_MINIMIZE);
+            }
+            Hit::Maximize => {
+                ShowWindow(
+                    hwnd,
+                    if chrome::is_maximized(hwnd) {
+                        SW_RESTORE
+                    } else {
+                        SW_MAXIMIZE
+                    },
+                );
+            }
+            Hit::Close => {
+                PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE as usize, 0);
+            }
+            Hit::Tool(i) => {
+                if let Some(act) = a.windows[wi].ui.chrome.tools.get(i).copied() {
+                    a.run(wi, act);
+                    refocus(wi);
+                }
+            }
+            Hit::Session => a.run(wi, Action::SessionManager),
+            Hit::Status(i) => {
+                if let Some(act) = chrome::status_action(i) {
+                    a.run(wi, act);
+                }
+            }
+            Hit::Tab(_) | Hit::Menu(_) | Hit::Settings => {}
+        }
+    }
+}
+
+/// The find bar's buttons: flat, shaded while hovered or pressed.
+fn draw_flat_button(wi: usize, d: &DRAWITEMSTRUCT) {
+    let a = app();
+    let col = chrome::colors();
+    let hdc = d.hDC;
+    let r = d.rcItem;
+    let pressed = d.itemState & ODS_SELECTED != 0;
+    let hot = a.windows[wi].ui.hover_btn == d.hwndItem;
+    let id = d.CtlID as usize;
+    unsafe {
+        let bg = CreateSolidBrush(chrome::cref(col.bar));
+        FillRect(hdc, &r, bg);
+        DeleteObject(bg as _);
+        if hot || pressed {
+            let c = if app().dark {
+                if pressed { 0x4A4A4A } else { 0x3A3A3A }
+            } else if pressed {
+                0xE0E0E0
+            } else {
+                0xEBEBEB
+            };
+            let b = CreateSolidBrush(chrome::cref(c));
+            let pen = CreatePen(PS_SOLID, 1, chrome::cref(c));
+            let ob = SelectObject(hdc, b as _);
+            let op = SelectObject(hdc, pen as _);
+            let rad = scale(d.hwndItem, 8);
+            RoundRect(hdc, r.left, r.top, r.right, r.bottom, rad, rad);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            DeleteObject(b as _);
+            DeleteObject(pen as _);
+        }
+        let pen = CreatePen(PS_SOLID, scale(d.hwndItem, 1).max(1), chrome::cref(col.text));
+        let op = SelectObject(hdc, pen as _);
+        let cx = (r.left + r.right) / 2;
+        let cy = (r.top + r.bottom) / 2;
+        let u = scale(d.hwndItem, 4);
+        let line = |x1: i32, y1: i32, x2: i32, y2: i32| {
+            MoveToEx(hdc, x1, y1, std::ptr::null_mut());
+            LineTo(hdc, x2, y2);
+        };
+        match id {
+            ID_PREV => {
+                line(cx - u, cy + u / 2, cx, cy - u / 2);
+                line(cx, cy - u / 2, cx + u + 1, cy + u / 2 + 1);
+            }
+            ID_NEXT => {
+                line(cx - u, cy - u / 2, cx, cy + u / 2);
+                line(cx, cy + u / 2, cx + u + 1, cy - u / 2 - 1);
+            }
+            ID_FIND_CLOSE => {
+                line(cx - u, cy - u, cx + u + 1, cy + u + 1);
+                line(cx + u, cy - u, cx - u - 1, cy + u + 1);
+            }
+            _ => {
+                SetBkMode(hdc, TRANSPARENT as i32);
+                SetTextColor(hdc, chrome::cref(col.text));
+                let mut t = wide(&get_text(d.hwndItem));
+                let mut rr = r;
+                DrawTextW(
+                    hdc,
+                    t.as_mut_ptr(),
+                    (t.len() - 1) as i32,
+                    &mut rr,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            }
+        }
+        SelectObject(hdc, op);
+        DeleteObject(pen as _);
+    }
+}
+
+unsafe extern "system" fn flat_button_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    let parent = GetParent(hwnd);
+    if let Some(wi) = app().win_index(parent) {
+        match msg {
+            WM_MOUSEMOVE => {
+                if app().windows[wi].ui.hover_btn != hwnd {
+                    let old = app().windows[wi].ui.hover_btn;
+                    app().windows[wi].ui.hover_btn = hwnd;
+                    if !old.is_null() {
+                        InvalidateRect(old, std::ptr::null(), 0);
+                    }
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut t);
+                }
+            }
+            WM_MOUSELEAVE => {
+                if app().windows[wi].ui.hover_btn == hwnd {
+                    app().windows[wi].ui.hover_btn = std::ptr::null_mut();
+                }
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            _ => {}
+        }
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
 }

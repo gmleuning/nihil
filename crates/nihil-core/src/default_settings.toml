@@ -112,8 +112,27 @@ visible = true
 count = "words"
 
 [toolbar]
-# The formatting toolbar under the tabs.
+# The toolbar of icons in the middle of the bar under the tabs.
 visible = true
+# Its buttons, in order: any action from the [shortcuts] list below. "|" leaves a gap.
+buttons = [
+  "styles_menu", "|", "bold", "italic", "|", "bulleted_list", "numbered_list", "|",
+  "insert_link", "clear_formatting",
+]
+
+# The dropdown menus at the left of the bar under the tabs. Items are actions from the
+# [shortcuts] list below; "-" draws a separator and "styles" adds the styles submenu.
+# Every action that is not in one of these menus is in the settings menu (the gear at the
+# right), so take out what you don't need here and it moves there. Add a [[menus]] block
+# for another menu. To have no dropdowns at all, delete these blocks and put
+# menus = [] at the very top of this file.
+[[menus]]
+name = "File"
+items = ["new_tab", "open", "save", "save_as", "-", "session_manager", "-", "close_tab"]
+
+[[menus]]
+name = "Edit"
+items = ["undo", "redo", "-", "find", "replace", "go_to_line"]
 
 [find]
 # true: \n in find or replace means a line break, \t a tab, and \\ a backslash.

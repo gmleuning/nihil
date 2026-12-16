@@ -9,6 +9,7 @@ pub mod edit;
 pub mod find;
 pub mod index;
 pub mod markdown;
+pub mod menus;
 pub mod session;
 pub mod settings;
 pub mod shortcut;
