@@ -18,31 +18,14 @@ pub const SHUT: &str = "shut";
 pub const INDEX: &str = "index.toml";
 const TEMP_SUFFIX: &str = ".nihil-tmp";
 
-/// A local date and time, used to name new notes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stamp {
-    pub year: u16,
-    pub month: u8,
-    pub day: u8,
-    pub hour: u8,
-    pub minute: u8,
-}
+/// What a new note is called until it has words of its own.
+pub const UNTITLED: &str = "Untitled";
 
-impl Stamp {
-    /// `2026-12-16 0934`: sorts in order in Explorer.
-    pub fn format(&self) -> String {
-        format!(
-            "{:04}-{:02}-{:02} {:02}{:02}",
-            self.year, self.month, self.day, self.hour, self.minute
-        )
-    }
-}
-
-/// Length of `YYYY-MM-DD HHMM`.
+/// Length of `YYYY-MM-DD HHMM`, the date-and-time names older versions gave notes.
 const STAMP_LEN: usize = 15;
 
-/// The date-and-time prefix of a note's file name, if it has one.
-pub fn stamp_prefix(file_name: &str) -> Option<&str> {
+/// The date-and-time prefix of a note named by an older version, if it has one.
+fn stamp_prefix(file_name: &str) -> Option<&str> {
     let b = file_name.as_bytes();
     if b.len() < STAMP_LEN {
         return None;
@@ -59,28 +42,95 @@ pub fn stamp_prefix(file_name: &str) -> Option<&str> {
     (ok && after_ok).then(|| &file_name[..STAMP_LEN])
 }
 
-fn split_ext(file_name: &str) -> (&str, &str) {
+pub fn split_ext(file_name: &str) -> (&str, &str) {
     match file_name.rfind('.') {
         Some(i) if i > 0 => (&file_name[..i], &file_name[i..]),
         _ => (file_name, ""),
     }
 }
 
-/// True for a note still named by date and time alone.
-pub fn is_stamp_only(file_name: &str) -> bool {
+/// True for a note that has no name of its own yet: `Untitled`, `Untitled 2`..., or a
+/// bare date and time from an older version. Such a note takes its name from its first
+/// line once that is written.
+pub fn is_unnamed(file_name: &str) -> bool {
     let (stem, _) = split_ext(file_name);
-    stamp_prefix(stem).is_some_and(|p| p.len() == stem.len())
+    if stamp_prefix(stem).is_some_and(|p| p.len() == stem.len()) {
+        return true;
+    }
+    match stem.strip_prefix(UNTITLED) {
+        Some("") => true,
+        Some(rest) => {
+            rest.starts_with(' ') && rest.len() > 1 && rest[1..].bytes().all(|c| c.is_ascii_digit())
+        }
+        None => false,
+    }
 }
 
-/// The name shown on a tab: the file name without the date part (README section 4).
-/// A note with no words yet shows its time, since that is all its name holds.
+/// The name shown on a tab: the file name, without `.md`.
 pub fn tab_label(file_name: &str) -> String {
     let (stem, ext) = split_ext(file_name);
-    match stamp_prefix(stem) {
-        Some(p) if p.len() == stem.len() => format!("{}{ext}", &stem[11..]),
-        Some(p) => format!("{}{ext}", stem[p.len()..].trim_start()),
-        None => file_name.to_string(),
+    if ext.eq_ignore_ascii_case(".md") {
+        stem.to_string()
+    } else {
+        file_name.to_string()
     }
+}
+
+/// Why a name cannot be used for a file on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameProblem {
+    Empty,
+    BadChar(char),
+    EndsWithDotOrSpace,
+    Reserved,
+    TooLong,
+}
+
+impl NameProblem {
+    pub fn message(self) -> String {
+        match self {
+            NameProblem::Empty => "A name can't be empty".into(),
+            NameProblem::BadChar(c) if c.is_control() => {
+                "A name can't contain control characters".into()
+            }
+            NameProblem::BadChar(c) => format!("A name can't contain {c}"),
+            NameProblem::EndsWithDotOrSpace => "A name can't end with a dot or a space".into(),
+            NameProblem::Reserved => "Windows keeps that name for itself".into(),
+            NameProblem::TooLong => "That name is too long".into(),
+        }
+    }
+}
+
+/// Checks a name typed for a note (without its extension). Leading spaces are ignored;
+/// anything Windows would refuse or change is reported.
+pub fn check_name(stem: &str) -> Result<&str, NameProblem> {
+    let stem = stem.trim_start();
+    if stem.is_empty() {
+        return Err(NameProblem::Empty);
+    }
+    if let Some(c) = stem
+        .chars()
+        .find(|c| c.is_control() || "<>:\"/\\|?*".contains(*c))
+    {
+        return Err(NameProblem::BadChar(c));
+    }
+    if stem.ends_with('.') || stem.ends_with(' ') {
+        return Err(NameProblem::EndsWithDotOrSpace);
+    }
+    // CON, PRN, AUX, NUL, COM1-9 and LPT1-9 are devices, with any extension.
+    let base = stem.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((base.starts_with("COM") || base.starts_with("LPT"))
+            && base.len() == 4
+            && matches!(base.as_bytes()[3], b'1'..=b'9'));
+    if reserved {
+        return Err(NameProblem::Reserved);
+    }
+    // Leaves room for the folder and extension under Windows' usual path limit.
+    if stem.chars().count() > 180 {
+        return Err(NameProblem::TooLong);
+    }
+    Ok(stem)
 }
 
 /// Words for a note's name, from its first line: Markdown marks and characters Windows
@@ -162,7 +212,7 @@ fn is_temp(name: &str) -> bool {
     name.ends_with(TEMP_SUFFIX)
 }
 
-/// A note in the session folder, for the session manager.
+/// A note in the session folder, for the start page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub path: PathBuf,
@@ -244,9 +294,9 @@ impl SessionFolder {
     }
 
     /// Creates a new, empty note in `open` (README 5.1: Ctrl+N creates the file at once).
-    pub fn create_note(&self, stamp: Stamp) -> io::Result<PathBuf> {
+    pub fn create_note(&self) -> io::Result<PathBuf> {
         self.ensure()?;
-        let name = self.unique_name(&stamp.format(), ".md", None);
+        let name = self.unique_name(UNTITLED, ".md", None);
         let path = self.open_dir().join(name);
         fs::OpenOptions::new()
             .write(true)
@@ -255,8 +305,8 @@ impl SessionFolder {
         Ok(path)
     }
 
-    /// Gives a note its words the first time its first line is written. Does nothing to a
-    /// note that already has words, or whose first line is still empty.
+    /// Gives an unnamed note its words the first time its first line is written. Does
+    /// nothing to a note that already has a name, or whose first line is still empty.
     pub fn name_if_unnamed(
         &self,
         path: &Path,
@@ -266,44 +316,56 @@ impl SessionFolder {
         let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             return Ok(None);
         };
-        if !is_stamp_only(&name) {
+        if !is_unnamed(&name) {
             return Ok(None);
         }
-        self.rename_to_first_line(path, text, max_chars)
-            .map(|p| (p.as_path() != path).then_some(p))
+        let words = name_words(text, max_chars);
+        if words.is_empty() || check_name(&words).is_err() {
+            return Ok(None);
+        }
+        let (_, ext) = split_ext(&name);
+        let new_name = self.unique_name(&words, ext, Some(path));
+        let new_path = path.with_file_name(new_name);
+        if new_path == path {
+            return Ok(None);
+        }
+        fs::rename(path, &new_path)?;
+        let _ = fs::remove_file(temp_path(path));
+        Ok(Some(new_path))
     }
 
-    /// Renames a note to match its current first line, keeping its date and time
-    /// (README 5.1: Ctrl+S on a note). Returns the new path (possibly unchanged).
-    pub fn rename_to_first_line(
-        &self,
-        path: &Path,
-        text: &str,
-        max_chars: usize,
-    ) -> io::Result<PathBuf> {
+    /// True if another note in `open` or `shut` already has this name. Windows ignores
+    /// case in names, so this does too.
+    pub fn name_taken(&self, name: &str, ignore: &Path) -> bool {
+        let lower = name.to_lowercase();
+        [self.open_dir(), self.shut_dir()].iter().any(|d| {
+            fs::read_dir(d).into_iter().flatten().flatten().any(|e| {
+                e.file_name().to_string_lossy().to_lowercase() == lower && e.path() != ignore
+            })
+        })
+    }
+
+    /// Renames a note to the name its owner typed (the extension is kept). Refuses names
+    /// Windows can't use and names another note has; the note is untouched then.
+    pub fn rename_note(&self, path: &Path, typed: &str) -> Result<PathBuf, String> {
+        let stem = check_name(typed).map_err(|p| p.message())?;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (stem, ext) = split_ext(&name);
-        let Some(stamp) = stamp_prefix(stem) else {
-            return Ok(path.to_path_buf());
-        };
-        let words = name_words(text, max_chars);
-        let new_stem = if words.is_empty() {
-            stamp.to_string()
-        } else {
-            format!("{stamp} {words}")
-        };
-        if new_stem == stem {
+        let (old_stem, ext) = split_ext(&name);
+        if stem == old_stem {
             return Ok(path.to_path_buf());
         }
-        let new_name = self.unique_name(&new_stem, ext, Some(path));
-        let new_path = path.with_file_name(new_name);
-        if new_path != path {
-            fs::rename(path, &new_path)?;
-            let _ = fs::remove_file(temp_path(path));
+        let new_name = format!("{stem}{ext}");
+        // A change of case alone is the same file to Windows.
+        let same_file = new_name.to_lowercase() == name.to_lowercase();
+        if !same_file && self.name_taken(&new_name, path) {
+            return Err(format!("There is already a note called {new_name}"));
         }
+        let new_path = path.with_file_name(&new_name);
+        fs::rename(path, &new_path).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(temp_path(path));
         Ok(new_path)
     }
 
@@ -483,24 +545,14 @@ mod tests {
             .as_nanos()
     }
 
-    const STAMP: Stamp = Stamp {
-        year: 2026,
-        month: 12,
-        day: 16,
-        hour: 9,
-        minute: 34,
-    };
-
     #[test]
     fn names() {
-        assert_eq!(STAMP.format(), "2026-12-16 0934");
-        assert!(is_stamp_only("2026-12-16 0934.md"));
-        assert!(!is_stamp_only("2026-12-16 0934 shopping list.md"));
-        assert_eq!(
-            tab_label("2026-12-16 0934 shopping list.md"),
-            "shopping list.md"
-        );
-        assert_eq!(tab_label("2026-12-16 0934.md"), "0934.md");
+        assert!(is_unnamed("Untitled.md"));
+        assert!(is_unnamed("Untitled 3.md"));
+        assert!(is_unnamed("2026-12-16 0934.md"));
+        assert!(!is_unnamed("Untitled thoughts.md"));
+        assert!(!is_unnamed("2026-12-16 0934 shopping list.md"));
+        assert_eq!(tab_label("shopping list.md"), "shopping list");
         assert_eq!(tab_label("notes.txt"), "notes.txt");
         assert_eq!(name_words("# Shopping **list**\nmore", 40), "Shopping list");
         assert_eq!(name_words("\n\n- [ ] buy milk", 40), "buy milk");
@@ -512,13 +564,30 @@ mod tests {
     }
 
     #[test]
+    fn name_checks() {
+        assert_eq!(check_name("  Groceries"), Ok("Groceries"));
+        assert_eq!(check_name(""), Err(NameProblem::Empty));
+        assert_eq!(check_name("   "), Err(NameProblem::Empty));
+        assert_eq!(check_name("a:b"), Err(NameProblem::BadChar(':')));
+        assert_eq!(check_name("what?"), Err(NameProblem::BadChar('?')));
+        assert_eq!(check_name("end."), Err(NameProblem::EndsWithDotOrSpace));
+        assert_eq!(check_name("end "), Err(NameProblem::EndsWithDotOrSpace));
+        assert_eq!(check_name("con"), Err(NameProblem::Reserved));
+        assert_eq!(check_name("LPT1.backup"), Err(NameProblem::Reserved));
+        assert_eq!(check_name("COM0"), Ok("COM0"));
+        assert_eq!(check_name("console"), Ok("console"));
+        assert_eq!(check_name(&"x".repeat(181)), Err(NameProblem::TooLong));
+        assert_eq!(check_name("메모 v1.2"), Ok("메모 v1.2"));
+    }
+
+    #[test]
     fn note_lifecycle() {
         let root = tmp();
         let s = SessionFolder::new(&root);
-        let p = s.create_note(STAMP).unwrap();
-        assert_eq!(p.file_name().unwrap(), "2026-12-16 0934.md");
-        let p2 = s.create_note(STAMP).unwrap();
-        assert_eq!(p2.file_name().unwrap(), "2026-12-16 0934 2.md");
+        let p = s.create_note().unwrap();
+        assert_eq!(p.file_name().unwrap(), "Untitled.md");
+        let p2 = s.create_note().unwrap();
+        assert_eq!(p2.file_name().unwrap(), "Untitled 2.md");
 
         // Words are taken once, from the first line.
         atomic_write(&p, b"Shopping list\nmilk").unwrap();
@@ -526,34 +595,31 @@ mod tests {
             .name_if_unnamed(&p, "Shopping list\nmilk", 40)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            named.file_name().unwrap(),
-            "2026-12-16 0934 Shopping list.md"
-        );
+        assert_eq!(named.file_name().unwrap(), "Shopping list.md");
         assert_eq!(s.name_if_unnamed(&named, "Groceries", 40).unwrap(), None);
-        // Ctrl+S renames to the current first line.
-        let renamed = s
-            .rename_to_first_line(&named, "Groceries\nmilk", 40)
-            .unwrap();
-        assert_eq!(renamed.file_name().unwrap(), "2026-12-16 0934 Groceries.md");
+
+        // Renaming by hand: impossible and taken names are refused, nothing moves.
+        assert!(s.rename_note(&named, "a/b").is_err());
+        assert!(s.rename_note(&named, "untitled 2").is_err());
+        assert!(named.exists());
+        let renamed = s.rename_note(&named, "Groceries").unwrap();
+        assert_eq!(renamed.file_name().unwrap(), "Groceries.md");
         assert_eq!(fs::read_to_string(&renamed).unwrap(), "Shopping list\nmilk");
+        // Only the case changes: allowed.
+        let renamed = s.rename_note(&renamed, "groceries").unwrap();
+        assert_eq!(renamed.file_name().unwrap(), "groceries.md");
 
         // Shut and reopen.
         let shut = s.shut(&renamed).unwrap();
         assert!(s.is_in_shut(&shut));
+        // A name in shut is taken too.
+        assert!(s.rename_note(&p2, "Groceries").is_err());
         let reopened = s.reopen(&shut).unwrap();
         assert!(s.is_in_open(&reopened));
 
-        // Names already taken in shut get a number.
-        let shut2 = s.shut(&reopened).unwrap();
-        let p3 = s.create_note(STAMP).unwrap();
-        let r3 = s.rename_to_first_line(&p3, "Groceries", 40).unwrap();
-        assert_eq!(r3.file_name().unwrap(), "2026-12-16 0934 Groceries 2.md");
-        assert!(shut2.exists());
-
         let listing = s.list().unwrap();
         assert_eq!(listing.open.len(), 2);
-        assert_eq!(listing.shut.len(), 1);
+        assert_eq!(listing.shut.len(), 0);
         fs::remove_dir_all(&root).unwrap();
     }
 

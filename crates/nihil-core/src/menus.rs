@@ -69,7 +69,7 @@ pub fn parse_toolbar(ids: &[String]) -> Result<Vec<Slot>, Vec<String>> {
     }
 }
 
-/// Session manager actions only work inside the session manager, so they are never in menus.
+/// Start page actions only work on the start page, so they are never in menus.
 pub fn is_manager(a: Action) -> bool {
     a.id().starts_with("manager_")
 }

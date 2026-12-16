@@ -34,6 +34,7 @@ const ID_REPLACE_ALL: usize = 309;
 const ID_ALL_TABS: usize = 310;
 const ID_FIND_CLOSE: usize = 311;
 const ID_RESULTS: usize = 312;
+const ID_TITLE: usize = 313;
 /// Menu ids: actions from 1000, styles from 3000.
 const MENU_ACTION: usize = 1000;
 const MENU_STYLE: usize = 3000;
@@ -59,6 +60,15 @@ pub struct Controls {
     pub edit_brush: HBRUSH,
     /// The flat find-bar button under the mouse.
     pub hover_btn: HWND,
+    /// The start page, shown in place of the editor.
+    pub home: HWND,
+    pub home_state: crate::home::State,
+    /// The note's name above its text; typing over it renames the note.
+    pub title: HWND,
+    pub title_font: HFONT,
+    pub title_brush: HBRUSH,
+    /// What was typed can't be used as a name (shown in red).
+    pub title_bad: bool,
 }
 
 fn scale(hwnd: HWND, px: i32) -> i32 {
@@ -84,7 +94,7 @@ pub fn register_classes() {
         };
         RegisterClassExW(&wc);
     }
-    crate::manager::register_class();
+    crate::home::register_class();
     crate::settings_page::register_class();
 }
 
@@ -165,6 +175,19 @@ pub fn create_window(state: Option<&WindowState>) -> (HWND, Controls) {
         ID_RESULTS,
     );
     unsafe { SetWindowSubclass(results, Some(results_proc), 4, 0) };
+    let title = child(
+        hwnd,
+        "EDIT",
+        "",
+        ES_AUTOHSCROLL as u32 | WS_TABSTOP,
+        0,
+        ID_TITLE,
+    );
+    let title_font = make_title_font(hwnd);
+    set_font(title, title_font);
+    show(title, false);
+    unsafe { SetWindowSubclass(title, Some(title_proc), 6, 0) };
+    let home = crate::home::create(hwnd);
     let (cfont, small_font) = chrome::make_fonts(hwnd);
     let chrome = Chrome {
         tip: chrome::create_tips(hwnd),
@@ -188,6 +211,12 @@ pub fn create_window(state: Option<&WindowState>) -> (HWND, Controls) {
         bar_brush: std::ptr::null_mut(),
         edit_brush: std::ptr::null_mut(),
         hover_btn: std::ptr::null_mut(),
+        home,
+        home_state: Default::default(),
+        title,
+        title_font,
+        title_brush: std::ptr::null_mut(),
+        title_bad: false,
     };
     unsafe {
         DragAcceptFiles(hwnd, 1);
@@ -294,6 +323,10 @@ pub fn apply_theme(wi: usize) {
         }
         ui.bar_brush = CreateSolidBrush(chrome::cref(col.bar));
         ui.edit_brush = CreateSolidBrush(chrome::cref(0x1F1F1F));
+        if !ui.title_brush.is_null() {
+            DeleteObject(ui.title_brush as _);
+        }
+        ui.title_brush = CreateSolidBrush(a.palette.background);
         InvalidateRect(hwnd, std::ptr::null(), 1);
         for (h, _) in &ui.buttons {
             InvalidateRect(*h, std::ptr::null(), 1);
@@ -413,13 +446,168 @@ pub fn layout(wi: usize) {
         bottom -= rh;
     }
 
-    // The active editor.
-    if let Some(t) = w.tabs.get(w.active) {
+    // The start page, or the active note's name and then its editor.
+    show(c.home, w.home);
+    let tab = if w.home { None } else { w.tabs.get(w.active) };
+    show(c.title, tab.is_some_and(|t| t.file.is_some()));
+    let mut title_row = RECT { left: 0, top: y, right: 0, bottom: y };
+    if w.home {
+        move_window(c.home, 0, y, width, bottom - y);
+    } else if let Some(t) = tab {
+        if t.file.is_some() {
+            let th = title_height(hwnd, c.title_font);
+            let row = th + s(22);
+            move_window(c.title, s(14), y + s(16), width - s(28), th);
+            title_row = RECT { left: 0, top: y, right: width, bottom: y + row };
+            y += row;
+        }
         if let Some(ed) = t.editor {
             move_window(ed.hwnd, 0, y, width, bottom - y);
             ed.set_left_gutter(s(18));
         }
     }
+    app().windows[wi].ui.chrome.title_row = title_row;
+}
+
+fn title_height(hwnd: HWND, font: HFONT) -> i32 {
+    unsafe {
+        let hdc = GetDC(hwnd);
+        let old = SelectObject(hdc, font as _);
+        let mut tm: TEXTMETRICW = std::mem::zeroed();
+        GetTextMetricsW(hdc, &mut tm);
+        SelectObject(hdc, old);
+        ReleaseDC(hwnd, hdc);
+        tm.tmHeight + 4
+    }
+}
+
+/// The note-name font: the text font, larger.
+fn make_title_font(hwnd: HWND) -> HFONT {
+    let (face, pt) = {
+        let e = &app().settings.editor;
+        (e.font.clone(), (e.font_size * 1.6).clamp(10.0, 48.0))
+    };
+    unsafe {
+        let mut lf: LOGFONTW = std::mem::zeroed();
+        lf.lfHeight = -((pt * 96.0 / 72.0 * dpi_scale(hwnd)).round() as i32);
+        lf.lfWeight = 400;
+        lf.lfQuality = CLEARTYPE_QUALITY as u8;
+        let face = wide(&face);
+        let n = face.len().min(32);
+        lf.lfFaceName[..n].copy_from_slice(&face[..n]);
+        lf.lfFaceName[31] = 0;
+        CreateFontIndirectW(&lf)
+    }
+}
+
+/// Shows the active note's name in the title box. `force` replaces what is being typed.
+pub fn sync_title(wi: usize, force: bool) {
+    let a = app();
+    let w = &mut a.windows[wi];
+    let title = w.ui.title;
+    if !force && unsafe { GetFocus() } == title {
+        return;
+    }
+    let Some(t) = w.tabs.get(w.active) else { return };
+    let (text, read_only) = match (&t.original, &t.file) {
+        (Some(_), _) => (t.label().trim_end_matches(" \u{2022}").to_string(), true),
+        (None, Some(f)) => {
+            let name = f
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (nihil_core::session::split_ext(&name).0.to_string(), a.read_only)
+        }
+        _ => (String::new(), true),
+    };
+    w.ui.title_bad = false;
+    set_text(title, &text);
+    send(title, EM_SETREADONLY, read_only as usize, 0);
+    unsafe { InvalidateRect(title, std::ptr::null(), 1) };
+}
+
+/// Checks the name as it is typed, and says what is wrong with it.
+fn title_changed(wi: usize) {
+    let a = app();
+    let w = &a.windows[wi];
+    let title = w.ui.title;
+    if unsafe { GetFocus() } != title {
+        return;
+    }
+    let Some(f) = w.tabs.get(w.active).and_then(|t| t.file.clone()) else {
+        return;
+    };
+    let typed = get_text(title);
+    let name = f
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = nihil_core::session::split_ext(&name).1.to_string();
+    let problem = match nihil_core::session::check_name(&typed) {
+        Err(p) => Some(p.message()),
+        Ok(stem) => {
+            let new = format!("{stem}{ext}");
+            (new.to_lowercase() != name.to_lowercase() && a.session.name_taken(&new, &f))
+                .then(|| format!("There is already a note called {}", nihil_core::session::tab_label(&new)))
+        }
+    };
+    let bad = problem.is_some();
+    a.windows[wi].ui.title_bad = bad;
+    a.set_status(wi, &problem.unwrap_or_default());
+    unsafe { InvalidateRect(title, std::ptr::null(), 1) };
+}
+
+/// Renames the note to what was typed, or puts its name back if that can't be used.
+fn title_commit(wi: usize) {
+    let a = app();
+    let w = &a.windows[wi];
+    if w.home {
+        return;
+    }
+    let ti = w.active;
+    let typed = get_text(w.ui.title);
+    match a.rename_tab(wi, ti, &typed) {
+        Ok(()) => {}
+        Err(e) => a.set_status(wi, &format!("Not renamed: {e}")),
+    }
+    sync_title(wi, true);
+}
+
+unsafe extern "system" fn title_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    let parent = GetParent(hwnd);
+    let Some(wi) = app().win_index(parent) else {
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    };
+    match msg {
+        WM_KEYDOWN => match wp as u16 {
+            // Enter or Down: keep the name and go on to the text.
+            VK_RETURN | VK_DOWN | VK_TAB => {
+                if let Some(ed) = app().active_editor(wi) {
+                    SetFocus(ed.hwnd);
+                }
+                return 0;
+            }
+            VK_ESCAPE => {
+                sync_title(wi, true);
+                app().set_status(wi, "");
+                if let Some(ed) = app().active_editor(wi) {
+                    SetFocus(ed.hwnd);
+                }
+                return 0;
+            }
+            _ => {}
+        },
+        WM_CHAR if matches!(wp, 0x0D | 0x09 | 0x1B) => return 0,
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
 }
 
 // ---- tabs ------------------------------------------------------------------------------------------
@@ -427,8 +615,9 @@ pub fn layout(wi: usize) {
 pub fn refresh_tabs(wi: usize) {
     let a = app();
     let w = &a.windows[wi];
-    if let Some(t) = w.tabs.get(w.active) {
-        set_text(w.hwnd, &format!("{} - nihil", t.label()));
+    match w.tabs.get(w.active) {
+        Some(t) if !w.home => set_text(w.hwnd, &format!("{} - nihil", t.label())),
+        _ => set_text(w.hwnd, "nihil"),
     }
     layout(wi);
 }
@@ -438,6 +627,16 @@ pub fn refresh_tabs(wi: usize) {
 /// Settings changed: menus are built when opened, so only the layout needs redoing.
 pub fn rebuild_menu(wi: usize) {
     chrome::refresh_fonts(wi);
+    {
+        let ui = &mut app().windows[wi].ui;
+        let f = make_title_font(app().windows[wi].hwnd);
+        set_font(ui.title, f);
+        if !ui.title_font.is_null() {
+            unsafe { DeleteObject(ui.title_font as _) };
+        }
+        ui.title_font = f;
+    }
+    crate::home::lay_out(wi);
     layout(wi);
 }
 
@@ -1048,6 +1247,20 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             0
         }
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC if lp as HWND == app().windows[wi].ui.title => {
+            // The name sits on the page like the text below it; red while it can't be used.
+            let hdc = wp as HDC;
+            let a = app();
+            let ui = &a.windows[wi].ui;
+            let color = if ui.title_bad {
+                0x2B2BD0
+            } else {
+                a.palette.heading
+            };
+            SetTextColor(hdc, color);
+            SetBkColor(hdc, a.palette.background);
+            ui.title_brush as LRESULT
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = wp as HDC;
             let col = chrome::colors();
@@ -1070,7 +1283,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             InvalidateRect(hwnd, std::ptr::null(), 0);
             if (wp & 0xFFFF) != 0 {
                 app().last_window = app().windows[wi].id;
-                if let Some(ed) = app().active_editor(wi) {
+                if app().windows[wi].home {
+                    crate::home::refresh(wi);
+                    SetFocus(app().windows[wi].ui.home);
+                } else if let Some(ed) = app().active_editor(wi) {
                     SetFocus(ed.hwnd);
                 }
             }
@@ -1187,6 +1403,8 @@ fn on_command(wi: usize, id: usize, code: u32, ctl: HWND) {
         }
     }
     match id {
+        ID_TITLE if code == EN_CHANGE as u32 => title_changed(wi),
+        ID_TITLE if code == EN_KILLFOCUS as u32 => title_commit(wi),
         ID_FIND_EDIT if code == EN_CHANGE as u32 => a.update_match_count(wi),
         ID_CASE | ID_WORD | ID_WRAP | ID_REGEX if code == BN_CLICKED => {
             let on = send(ctl, BM_GETCHECK, 0, 0) == 1;
@@ -1257,7 +1475,7 @@ fn chrome_click(wi: usize, h: Hit) {
                     refocus(wi);
                 }
             }
-            Hit::Session => a.run(wi, Action::SessionManager),
+            Hit::Session | Hit::Home => a.run(wi, Action::SessionManager),
             Hit::Status(i) => {
                 if let Some(act) = chrome::status_action(i) {
                     a.run(wi, act);

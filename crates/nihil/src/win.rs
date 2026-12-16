@@ -155,18 +155,6 @@ pub fn shell_open(target: &str, args: Option<&str>) {
     };
 }
 
-pub fn local_stamp() -> nihil_core::session::Stamp {
-    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st) };
-    nihil_core::session::Stamp {
-        year: st.wYear,
-        month: st.wMonth as u8,
-        day: st.wDay as u8,
-        hour: st.wHour as u8,
-        minute: st.wMinute as u8,
-    }
-}
-
 pub fn key_down(vk: u16) -> bool {
     unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(vk as i32) < 0 }
 }

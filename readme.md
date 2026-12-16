@@ -9,9 +9,9 @@ Decided so far (December 16, 2026):
 - The name is nihil.
 - Open and save dialogs show `.txt` and `.md` together.
 - Every tab is a real file in a session folder split into `open` and `shut`, kept forever. `shut` is a flat dump and is never sorted.
-- A session manager button shows all of it.
+- nihil opens on a start page that lists the session folder; it replaces the old session manager window.
 - Markdown is shown the way Notepad shows it.
-- New notes are `.md` files named by date and time, then their first words. The words stay fixed once written and change only when you press Ctrl+S on the note.
+- New notes are `.md` files called "Untitled" until their first line is written, then named by its first words. You rename a note by typing over its name above its text.
 - A file opened from elsewhere gets a working copy in `open` that holds its unsaved changes.
 - nihil reads the session folder when it starts, not while it runs.
 - The session folder's location is a setting, and Google Drive is an acceptable place for it. On first start, nihil asks where to put it.
@@ -81,13 +81,13 @@ This section records the current behaviour of Windows 11 Notepad so the specific
 - A tab shows the file name. For a new note, which is itself a file in the session folder (section 5), it shows that file's name without the date part, so tabs stay readable.
 - A tab holding a file from elsewhere on disk shows a mark when it has changes not yet saved to that file. Notes in the session folder need no mark, because they are saved as you type (section 5).
 - Tabs can be reordered by dragging and moved to another window.
-- **Keyboard shortcuts for everything.** Every action in nihil can be done from the keyboard: every menu item, every button (including the session manager and each of its actions), every find and replace option, switching Markdown display, opening the settings file, and moving, shutting and reopening tabs. No action is reachable only with the mouse.
+- **Keyboard shortcuts for everything.** Every action in nihil can be done from the keyboard: every menu item, every button (including the start page and each of its actions), every find and replace option, switching Markdown display, opening the settings file, and moving, shutting and reopening tabs. No action is reachable only with the mouse.
 - Notepad's own shortcuts are the defaults, so nothing has to be relearned: Ctrl+N new tab, Ctrl+W close tab, Ctrl+Tab and Ctrl+Shift+Tab to move between tabs, Ctrl+S, Ctrl+Shift+S, Ctrl+F, Ctrl+H, Ctrl+G, Ctrl+Z and Ctrl+Y, Ctrl+plus and Ctrl+minus for zoom.
 - Every shortcut can be changed, removed or added in the settings file (section 9). An action can have more than one shortcut. If two actions are given the same shortcut, nihil says which ones clash when the settings file is saved and keeps the last working shortcuts for both.
 - The status bar shows line and column, a count, encoding and line-ending style, as Notepad does, and can be hidden.
 - **Word or character count.** The count in the status bar shows either words or characters, as you choose. The choice is a setting, and an action with its own shortcut switches between them; clicking the count does the same. The count can also be turned off. When text is selected, the count is for the selection. Words are runs of text between spaces and line breaks, so Korean is counted by its spaced word units. Markdown marks (such as `#`, `**`, `>` and link addresses) are not counted, in either view: the count is of the text you would read in the formatted view. In a tab shown as plain text, every character counts.
 - **Open and save dialogs** show `.txt` and `.md` files together by default, so neither type has to be picked from a list first. Other types remain available through "All files".
-- **Session manager.** A button in the tab bar opens the session manager, so you can see when tabs are getting out of control. It lists every note in the session folder in two groups, open and shut, with name, size, when it was last edited, and for open tabs the file each belongs to. From it you can switch to a tab, shut one or many, reopen shut notes, and open the session folder in Explorer. It shows counts and total size at the top. It is a view of the session folder, not a separate store: whatever it shows is what is on disk.
+- **Start page.** nihil opens on a start page in the main window, not on a note. It also shows when the last tab closes, and from the logo at the left of the tab strip, the button beside the settings gear, or Ctrl+Shift+M. It lists every note in the session folder in two groups: open (in tab order) and shut (most recently shut first), with when each was last edited and, for a working copy, the file it belongs to. Clicking an open note goes to its tab; the X beside it shuts it (moves it to `shut`). Clicking a shut note reopens it; the bin beside it deletes it for good, after asking. It also has New note and Open folder. It is a view of the session folder, not a separate store: whatever it shows is what is on disk. From the keyboard: arrows to choose, Enter to open, Delete to shut, Shift+Delete to delete, Ctrl+E for the folder, Escape back to the last tab.
 
 ## 5. Never losing text: the session folder
 
@@ -100,13 +100,13 @@ nihil works like Obsidian in one respect: there is no hidden session store. Ever
 - The session folder has two subfolders, `open` and `shut`.
 - `open` holds one file for each tab currently open. Looking at it in Explorer shows the open tabs as files.
 - `shut` holds every note whose tab has been closed. It is a flat dump: nihil never sorts it into subfolders.
-- Pressing Ctrl+N creates a new file in `open` at once, before anything is typed. There is no such thing as an "untitled" note that exists only in memory.
+- Pressing Ctrl+N creates a new file in `open` at once, before anything is typed. A note never exists only in memory.
 - **New notes are `.md` files**, so they open in Markdown display.
-- **New notes are named by date and time, then their first words**, for example `2026-12-16 0934 shopping list.md`. The date and time are when the note was created, written so that names sort in order in Explorer; they never change. Until something is typed, the name is the date and time alone. The words come from the first line of the note, cut to a set length (a setting), with characters that Windows does not allow in file names left out. The words are taken once, when the first line is first written (after a pause in typing, never on every key), and then stay fixed, so the file keeps its name while you edit even if the first line changes.
-- **Pressing Ctrl+S on a note renames it** to match its current first line. The date and time stay. Nothing else renames a note. If the new name is already taken in `open` or `shut`, a number is added. (For a file from elsewhere, Ctrl+S saves the original instead; section 5.5.)
+- **New notes are called `Untitled.md`** (`Untitled 2.md` and so on if that is taken) until their first line is written. Then they take their name from that line, for example `shopping list.md`: its first words, cut to a set length (a setting), with characters that Windows does not allow in file names left out. This happens once, when the first line is first written (after a pause in typing, never on every key); after that the name stays put while you edit. There is no date in the name. Notes named by date and time by earlier versions keep their names; one that is still only a date and time is treated as untitled.
+- **The note's name sits above its text, as in Obsidian.** Typing over it renames the file when you press Enter or click away; Escape puts the old name back. A name Windows can't use (empty, with `< > : " / \ | ? *`, ending in a dot or space, or a device name such as CON) or one another note in `open` or `shut` already has turns red, the status bar says why, and the file keeps its old name. For a file from elsewhere the name is shown but can't be changed there; use Save as. Ctrl+S on a note writes it at once and does not rename it. (For a file from elsewhere, Ctrl+S saves the original instead; section 5.5.)
 - Closing a tab moves its file from `open` to `shut`. Nothing asks whether to save, because nothing is lost.
-- Reopening a shut note (from the session manager, or Ctrl+Shift+T for the most recently shut) moves it back to `open`.
-- Notes are never deleted automatically. They can stay forever; plain text is small enough that years of notes take negligible space, and every note ever written stays recoverable. Deleting is something you do yourself, in the session manager or in Explorer.
+- Reopening a shut note (from the start page, or Ctrl+Shift+T for the most recently shut) moves it back to `open`.
+- Notes are never deleted automatically. They can stay forever; plain text is small enough that years of notes take negligible space, and every note ever written stays recoverable. Deleting is something you do yourself, on the start page or in Explorer.
 - One small index file in the session folder records tab order, which tab was active, cursor and scroll positions, which headings are folded, and window size and position. If the index is lost or damaged, nihil rebuilds the session from the files in `open` (one tab per file, ordered by last edit), so the index is a convenience, never the only copy of anything.
 
 ### 5.2 When it is written
@@ -135,7 +135,7 @@ A tab can also hold a file from anywhere on disk (opened from Explorer or the op
 
 - **Working copy in `open`.** Opening such a file puts a working copy of it in `open`, named after the original file (with a number added if that name is taken). The working copy is written as you type, exactly like a note, so unsaved changes to the original are never lost. The original itself is only changed when you save.
 - The index records which original each working copy belongs to, so the tab shows the original's name and path.
-- Closing the tab moves the working copy to `shut`, like any note. Nothing asks whether to save the original first, because the working copy holds every change; if the original was not saved, the session manager says so for that shut note.
+- Closing the tab moves the working copy to `shut`, like any note. Nothing asks whether to save the original first, because the working copy holds every change; if the original was not saved, the start page says so for that shut note.
 - Files that trigger the large-file warning (section 5.6) and are opened in nihil anyway get no working copy.
 
 ### 5.6 Edge cases that must be handled
@@ -288,7 +288,7 @@ The memory target is one of the reasons nihil is built on RichEdit (section 12).
 - Editing big files. Anything over 10 megabytes is offered to Windows Notepad.
 - Spell check.
 - Replace across tabs or across the session folder.
-- Searching or organising `shut`. It is a dump; the session manager and Explorer are the ways into it.
+- Searching or organising `shut`. It is a dump; the start page and Explorer are the ways into it.
 
 If a feature request does not fix one of the three problems in section 1 or protect the three things worth keeping, the default answer is no.
 

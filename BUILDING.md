@@ -12,7 +12,7 @@ The README is the specification. This file is about the code.
   their encoding or line endings (`textfile.rs`).
 - `crates/nihil`: the Windows app, on RichEdit (`Msftedit.dll`) through `windows-sys`.
   `app.rs` holds the behaviour, `ui.rs` the main window, `render.rs` the formatted view,
-  `manager.rs` the session manager, `register.rs` the Default apps registration and
+  `home.rs` the start page (the session folder at a glance), `register.rs` the Default apps registration and
   `writer.rs` the background writer.
 - `assets/logo`: placeholder for the logo (see its README).
 

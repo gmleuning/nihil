@@ -10,7 +10,7 @@ mod chrome;
 #[cfg(windows)]
 mod dialogs;
 #[cfg(windows)]
-mod manager;
+mod home;
 #[cfg(windows)]
 mod register;
 #[cfg(windows)]
@@ -188,8 +188,8 @@ mod windows_main {
         if !files.is_empty() {
             if let Some(wi) = a.target_window() {
                 a.open_paths(wi, &files);
-                if a.windows[wi].tabs.is_empty() {
-                    a.new_note(wi);
+                if a.active_editor(wi).is_none() && !a.windows[wi].home {
+                    a.show_home(wi);
                 }
             }
         }
@@ -259,18 +259,19 @@ mod windows_main {
         };
         let a = app();
         let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
-        if !a.manager.is_null() && root == a.manager {
-            if let Some(act) = a.keymap.manager.get(&chord).copied() {
-                crate::manager::run(act);
-                return true;
-            }
-            return false;
-        }
         let Some(wi) = a.win_index(root) else {
             return false;
         };
+        // Keys on the start page: its own first, then the main window's.
+        if a.windows[wi].home && msg.hwnd == a.windows[wi].ui.home {
+            if let Some(act) = a.keymap.manager.get(&chord).copied() {
+                crate::home::run(wi, act);
+                return true;
+            }
+        }
         let c = &a.windows[wi].ui;
-        let in_find = msg.hwnd == c.find_edit || msg.hwnd == c.replace_edit;
+        let in_find =
+            msg.hwnd == c.find_edit || msg.hwnd == c.replace_edit || msg.hwnd == c.title;
         let in_results = msg.hwnd == c.results;
         if (in_find || in_results)
             && !chord.ctrl
@@ -320,8 +321,8 @@ mod windows_main {
         let wi = if a.settings.files.open_in == "window" && !paths.is_empty() {
             let wi = a.open_window(None);
             a.open_paths(wi, &paths);
-            if a.windows[wi].tabs.is_empty() {
-                a.new_note(wi);
+            if a.active_editor(wi).is_none() && !a.windows[wi].home {
+                a.show_home(wi);
             }
             crate::ui::show_window(
                 a.windows[wi].hwnd,

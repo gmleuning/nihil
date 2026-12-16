@@ -139,6 +139,8 @@ pub struct Win {
     pub results_visible: bool,
     pub results: Vec<(u64, usize)>,
     pub status_message: String,
+    /// The start page is showing instead of a tab.
+    pub home: bool,
 }
 
 pub struct App {
@@ -152,7 +154,6 @@ pub struct App {
     pub next_window_id: u32,
     pub next_tab_id: u64,
     pub writer: Writer,
-    pub manager: HWND,
     pub palette: Palette,
     pub dark: bool,
     pub last_window: u32,
@@ -214,7 +215,6 @@ impl App {
             next_window_id: 1,
             next_tab_id: 1,
             writer: Writer::start(),
-            manager: std::ptr::null_mut(),
             palette,
             dark,
             last_window: 0,
@@ -256,7 +256,7 @@ impl App {
         None
     }
 
-    fn find_tab_by_path(&self, path: &Path) -> Option<(usize, usize)> {
+    pub fn find_tab_by_path(&self, path: &Path) -> Option<(usize, usize)> {
         let same = |a: &Path| same_path(a, path);
         for (wi, w) in self.windows.iter().enumerate() {
             for (ti, t) in w.tabs.iter().enumerate() {
@@ -321,6 +321,7 @@ impl App {
             results_visible: false,
             results: Vec::new(),
             status_message: String::new(),
+            home: false,
         });
         self.last_window = id;
         self.windows.len() - 1
@@ -372,16 +373,11 @@ impl App {
                 t.word_wrap = self.settings.editor.word_wrap && !t.large;
                 self.windows[wi].tabs.push(t);
             }
-            if self.windows[wi].tabs.is_empty() {
-                if opening_files {
-                    // The files being opened become the tabs.
-                    ui::show_window(self.windows[wi].hwnd, ws);
-                    continue;
-                }
-                self.new_note(wi);
+            // nihil starts on the start page; files being opened become the active tabs.
+            self.windows[wi].active = ws.active_tab.min(self.windows[wi].tabs.len().max(1) - 1);
+            if !opening_files {
+                self.show_home(wi);
             }
-            let active = ws.active_tab.min(self.windows[wi].tabs.len() - 1);
-            self.activate(wi, active);
             ui::show_window(self.windows[wi].hwnd, ws);
         }
         if !unreadable.is_empty() {
@@ -407,7 +403,7 @@ impl App {
             );
             return;
         }
-        match self.session.create_note(local_stamp()) {
+        match self.session.create_note() {
             Ok(p) => t.file = Some(p),
             Err(e) => {
                 dialogs::warn(
@@ -664,6 +660,10 @@ impl App {
             return;
         }
         let prev = self.windows[wi].active;
+        if self.windows[wi].home {
+            self.windows[wi].home = false;
+            show(self.windows[wi].ui.home, false);
+        }
         if prev != ti {
             if let Some(t) = self.windows[wi].tabs.get(prev) {
                 if let Some(ed) = t.editor {
@@ -681,6 +681,7 @@ impl App {
             }
         }
         ui::refresh_tabs(wi);
+        ui::sync_title(wi, true);
         ui::layout(wi);
         if let Some(ed) = self.windows[wi].tabs[ti].editor {
             unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(ed.hwnd) };
@@ -690,6 +691,9 @@ impl App {
     }
 
     pub fn active_editor(&self, wi: usize) -> Option<Editor> {
+        if self.windows[wi].home {
+            return None;
+        }
         self.windows[wi]
             .tabs
             .get(self.windows[wi].active)
@@ -697,8 +701,17 @@ impl App {
     }
 
     /// Closing a tab moves its file to `shut`; nothing asks, because nothing is lost
-    /// (README 5.1).
+    /// (README 5.1). Closing the last tab shows the start page.
     pub fn close_tab(&mut self, wi: usize, ti: usize) {
+        self.remove_tab(wi, ti, true);
+    }
+
+    /// Takes a tab away without moving its file, which is about to be deleted.
+    pub fn discard_tab(&mut self, wi: usize, ti: usize) {
+        self.remove_tab(wi, ti, false);
+    }
+
+    fn remove_tab(&mut self, wi: usize, ti: usize, shut: bool) {
         if ti >= self.windows[wi].tabs.len() {
             return;
         }
@@ -708,7 +721,9 @@ impl App {
             ed.destroy();
         }
         if let Some(f) = &t.file {
-            if !self.read_only {
+            if !shut {
+                self.writer.forget(f);
+            } else if !self.read_only {
                 match self.session.shut(f) {
                     Ok(shut) => {
                         let name = shut
@@ -737,22 +752,69 @@ impl App {
         }
         self.index_dirty = true;
         let w = &mut self.windows[wi];
-        if w.tabs.is_empty() {
-            if self.windows.len() > 1 {
-                self.close_window(wi);
-            } else {
-                self.exit();
-            }
+        let was_active = w.active == ti;
+        if w.active > ti {
+            w.active -= 1;
+        }
+        if w.tabs.is_empty() || w.home {
+            w.active = w.active.min(w.tabs.len().max(1) - 1);
+            self.show_home(wi);
             return;
         }
         let w = &mut self.windows[wi];
-        let next = if w.active > ti || w.active >= w.tabs.len() {
-            w.active.saturating_sub(1)
-        } else {
-            w.active
+        let next = w.active.min(w.tabs.len() - 1);
+        if was_active {
+            w.active = usize::MAX; // force a full switch
+        }
+        self.activate(wi, next);
+    }
+
+    /// Shows the start page in place of the active tab.
+    pub fn show_home(&mut self, wi: usize) {
+        let ti = self.windows[wi].active;
+        if ti < self.windows[wi].tabs.len() {
+            self.write_tab(wi, ti);
+        }
+        let w = &mut self.windows[wi];
+        w.home = true;
+        for t in &w.tabs {
+            if let Some(ed) = t.editor {
+                show(ed.hwnd, false);
+            }
+        }
+        if w.find_visible {
+            ui::hide_find(wi);
+        }
+        let w = &mut self.windows[wi];
+        w.results_visible = false;
+        let home = w.ui.home;
+        crate::home::refresh(wi);
+        ui::refresh_tabs(wi);
+        show(home, true);
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(home) };
+        self.update_status(wi);
+        self.index_dirty = true;
+    }
+
+    /// Renames the tab's note to what was typed over its title. Returns why not, if not.
+    pub fn rename_tab(&mut self, wi: usize, ti: usize, typed: &str) -> Result<(), String> {
+        let Some(t) = self.windows[wi].tabs.get(ti) else {
+            return Ok(());
         };
-        w.active = usize::MAX; // force a full switch
-        self.activate(wi, next.min(self.windows[wi].tabs.len() - 1));
+        if t.original.is_some() || self.read_only {
+            return Ok(());
+        }
+        let Some(f) = t.file.clone() else { return Ok(()) };
+        self.write_tab_now(wi, ti);
+        let newp = self.session.rename_note(&f, typed)?;
+        if newp != f {
+            self.writer.forget(&f);
+            self.writer.note_written(newp.clone());
+            self.windows[wi].tabs[ti].file = Some(newp);
+            ui::refresh_tabs(wi);
+            self.index_dirty = true;
+        }
+        Ok(())
     }
 
     /// Closing one of several windows shuts its tabs. Closing the last window ends the
@@ -967,7 +1029,7 @@ impl App {
         self.writer.write(f.clone(), bytes);
         // Give a new note its words, once its first line is written (README 5.1).
         if t.original.is_none()
-            && session::is_stamp_only(&f.file_name().unwrap_or_default().to_string_lossy())
+            && session::is_unnamed(&f.file_name().unwrap_or_default().to_string_lossy())
             && text.lines().any(|l| !l.trim().is_empty())
         {
             self.writer.flush();
@@ -980,6 +1042,7 @@ impl App {
                     self.writer.note_written(newp.clone());
                     self.windows[wi].tabs[ti].file = Some(newp);
                     ui::refresh_tabs(wi);
+                    ui::sync_title(wi, true);
                     self.index_dirty = true;
                 }
                 Ok(None) => {}
@@ -1065,34 +1128,14 @@ impl App {
         };
         let Some(ed) = t.editor else { return };
         if t.original.is_none() {
-            // A note: write it and rename it to its current first line.
+            // A note: write it now. Its name is changed by typing over the title.
             if self.read_only {
                 return;
             }
+            let _ = ed;
             self.windows[wi].tabs[ti].pending_write = true;
             self.write_tab_now(wi, ti);
-            let t = &self.windows[wi].tabs[ti];
-            let Some(f) = t.file.clone() else { return };
-            match self.session.rename_to_first_line(
-                &f,
-                &ed.text(),
-                self.settings.session.note_name_length,
-            ) {
-                Ok(newp) => {
-                    if newp != f {
-                        self.writer.forget(&f);
-                        self.writer.note_written(newp.clone());
-                        self.windows[wi].tabs[ti].file = Some(newp);
-                        ui::refresh_tabs(wi);
-                        self.index_dirty = true;
-                    }
-                    self.set_status(wi, "Saved");
-                }
-                Err(e) => dialogs::warn(
-                    self.windows[wi].hwnd,
-                    &format!("Could not rename the note:\n{e}"),
-                ),
-            }
+            self.set_status(wi, "Saved");
             return;
         }
         let original = t.original.clone().unwrap();
@@ -1339,7 +1382,7 @@ impl App {
             }
             3 => {
                 let bytes = std::fs::read(path).unwrap_or_default();
-                if let Ok(p) = self.session.create_note(local_stamp()) {
+                if let Ok(p) = self.session.create_note() {
                     let _ = session::atomic_write(&p, &bytes);
                     let mut t = self.alloc_tab();
                     t.file = Some(p);
@@ -1478,6 +1521,10 @@ impl App {
             return;
         }
         let w = &self.windows[wi];
+        if w.home {
+            ui::set_status_parts(wi, &[]);
+            return;
+        }
         let Some(t) = w.tabs.get(w.active) else {
             return;
         };
@@ -1569,6 +1616,9 @@ impl App {
             return;
         }
         self.windows[wi].status_message.clear();
+        if self.windows[wi].home && a.needs_tab() {
+            return;
+        }
         let hwnd = self.windows[wi].hwnd;
         let ed = self.active_editor(wi);
         let ti = self.windows[wi].active;
@@ -1576,7 +1626,7 @@ impl App {
             Action::NewTab => self.new_note(wi),
             Action::NewWindow => {
                 let nw = self.open_window(None);
-                self.new_note(nw);
+                self.show_home(nw);
                 ui::show_window(self.windows[nw].hwnd, &WindowState::default());
             }
             Action::Open => {
@@ -1609,7 +1659,14 @@ impl App {
             }
             Action::MoveTabRight => self.move_tab(wi, ti, ti + 1),
             Action::MoveTabToNewWindow => self.move_tab_to_new_window(wi),
-            Action::SessionManager => crate::manager::open(),
+            Action::SessionManager => {
+                let w = &self.windows[wi];
+                if w.home && !w.tabs.is_empty() {
+                    self.activate(wi, w.active.min(w.tabs.len() - 1));
+                } else {
+                    self.show_home(wi);
+                }
+            }
             Action::OpenSessionFolder => shell_open(&self.session.root.display().to_string(), None),
             Action::Undo => {
                 if let Some(e) = ed {

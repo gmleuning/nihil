@@ -54,7 +54,7 @@ actions! {
     MoveTabLeft = "move_tab_left", "Move tab left", ["Ctrl+Shift+PageUp"];
     MoveTabRight = "move_tab_right", "Move tab right", ["Ctrl+Shift+PageDown"];
     MoveTabToNewWindow = "move_tab_to_new_window", "Move tab to new window", [];
-    SessionManager = "session_manager", "Session manager", ["Ctrl+Shift+M"];
+    SessionManager = "session_manager", "Start page", ["Ctrl+Shift+M"];
     OpenSessionFolder = "open_session_folder", "Open session folder in Explorer", [];
     // Edit
     Undo = "undo", "Undo", ["Ctrl+Z"];
@@ -103,13 +103,13 @@ actions! {
     WriteDefaultSettings = "write_default_settings", "Write a fresh settings file", [];
     RegisterWithWindows = "register_with_windows", "Register with Windows", [];
     OpenDefaultApps = "open_default_apps", "Open Default apps", [];
-    // Session manager (these work while the session manager has focus)
-    ManagerSwitch = "manager_switch_to_tab", "Switch to tab", ["Enter"];
+    // Start page (these work while the start page is showing)
+    ManagerSwitch = "manager_switch_to_tab", "Open the selected note", ["Enter"];
     ManagerShut = "manager_shut", "Shut", ["Delete"];
     ManagerReopen = "manager_reopen", "Reopen", ["Ctrl+O"];
     ManagerDelete = "manager_delete", "Delete for good", ["Shift+Delete"];
     ManagerOpenFolder = "manager_open_folder", "Open folder in Explorer", ["Ctrl+E"];
-    ManagerClose = "manager_close", "Close session manager", ["Escape"];
+    ManagerClose = "manager_close", "Back to the last tab", ["Escape"];
 }
 
 impl Action {
@@ -121,7 +121,50 @@ impl Action {
         self.info().label
     }
 
-    /// Actions that only apply inside the session manager window. Their shortcuts may
+    /// Actions that work on the active tab, so do nothing while the start page shows.
+    pub fn needs_tab(self) -> bool {
+        use Action::*;
+        matches!(
+            self,
+            Save | SaveAs
+                | CloseTab
+                | MoveTabLeft
+                | MoveTabRight
+                | MoveTabToNewWindow
+                | Undo
+                | Redo
+                | Cut
+                | Copy
+                | Paste
+                | SelectAll
+                | Find
+                | Replace
+                | FindNext
+                | FindPrevious
+                | ReplaceAll
+                | GoToLine
+                | Bold
+                | Italic
+                | BulletedList
+                | NumberedList
+                | InsertLink
+                | ClearFormatting
+                | StylesMenu
+                | FoldSection
+                | UnfoldSection
+                | FoldAll
+                | UnfoldAll
+                | ToggleMarkdownView
+                | ZoomIn
+                | ZoomOut
+                | ZoomReset
+                | ToggleWordWrap
+                | CycleEncoding
+                | CycleLineEnding
+        )
+    }
+
+    /// Actions that only apply on the start page. Their shortcuts may
     /// repeat a main-window shortcut without clashing.
     pub fn is_manager_action(self) -> bool {
         self.id().starts_with("manager_")

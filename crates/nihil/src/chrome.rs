@@ -29,6 +29,8 @@ pub enum Hit {
     Session,
     Settings,
     Status(usize),
+    /// The logo at the left of the strip: the start page.
+    Home,
 }
 
 /// Sizes and positions, worked out by `layout` and used to paint and hit-test.
@@ -53,6 +55,8 @@ pub struct Chrome {
     pub tip_count: usize,
     pub font: HFONT,
     pub small_font: HFONT,
+    /// The row holding the note's name, painted in the editor's background.
+    pub title_row: RECT,
 }
 
 /// Status bar part edges, as before: line and column, count, view, zoom, line endings,
@@ -99,7 +103,7 @@ pub fn cref(c: u32) -> u32 {
     ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
 }
 
-fn argb(c: u32) -> u32 {
+pub(crate) fn argb(c: u32) -> u32 {
     0xFF00_0000 | (c & 0xFF_FFFF)
 }
 
@@ -193,7 +197,7 @@ pub fn is_maximized(hwnd: HWND) -> bool {
     unsafe { IsZoomed(hwnd) != 0 }
 }
 
-fn text_width(hwnd: HWND, font: HFONT, s: &str) -> i32 {
+pub(crate) fn text_width(hwnd: HWND, font: HFONT, s: &str) -> i32 {
     unsafe {
         let hdc = GetDC(hwnd);
         let old = SelectObject(hdc, font as _);
@@ -265,7 +269,8 @@ pub fn layout(wi: usize, width: i32, height: i32) -> (i32, i32) {
     // Tabs, bottom-aligned so the active one joins the command bar.
     let tab_h = s(32);
     let tab_top = c.title_h - tab_h;
-    let tabs_left = s(40);
+    let tabs_left = s(48);
+    c.items.push((Hit::Home, rect(s(6), tab_top, tabs_left - s(4), c.title_h)));
     let new_w = s(36);
     let drag_space = s(48);
     let avail = (caption_left - tabs_left - new_w - drag_space).max(s(60));
@@ -430,7 +435,7 @@ fn tip_text(wi: usize, h: Hit) -> String {
                 format!("{}{}", l.trim_end_matches('…'), key(*act))
             })
             .unwrap_or_default(),
-        Hit::Session => format!("Session manager{}", key(Action::SessionManager)),
+        Hit::Session | Hit::Home => format!("Start page{}", key(Action::SessionManager)),
         Hit::Settings => "Settings and more".into(),
     }
 }
@@ -530,12 +535,12 @@ pub fn track_leave(hwnd: HWND, wi: usize) {
 
 // ---- painting ----------------------------------------------------------------------------------
 
-struct G {
-    g: *mut GpGraphics,
+pub(crate) struct G {
+    pub(crate) g: *mut GpGraphics,
 }
 
 impl G {
-    unsafe fn new(hdc: HDC) -> G {
+    pub(crate) unsafe fn new(hdc: HDC) -> G {
         let mut g = std::ptr::null_mut();
         GdipCreateFromHDC(hdc, &mut g);
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -543,7 +548,7 @@ impl G {
         G { g }
     }
 
-    unsafe fn fill_rect(&self, color: u32, r: &RECT) {
+    pub(crate) unsafe fn fill_rect(&self, color: u32, r: &RECT) {
         let mut b = std::ptr::null_mut();
         GdipCreateSolidFill(color, &mut b);
         GdipFillRectangle(
@@ -559,7 +564,7 @@ impl G {
 
     /// A rectangle with rounded corners; `bottom_square` keeps the bottom corners square,
     /// for the active tab.
-    unsafe fn fill_round(&self, color: u32, r: &RECT, rad: f32, bottom_square: bool) {
+    pub(crate) unsafe fn fill_round(&self, color: u32, r: &RECT, rad: f32, bottom_square: bool) {
         let mut p = std::ptr::null_mut();
         GdipCreatePath(FillModeAlternate, &mut p);
         let (l, t, rr, b) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
@@ -580,7 +585,7 @@ impl G {
         GdipDeletePath(p);
     }
 
-    unsafe fn pen(&self, color: u32, width: f32) -> Pen {
+    pub(crate) unsafe fn pen(&self, color: u32, width: f32) -> Pen {
         let mut p = std::ptr::null_mut();
         GdipCreatePen1(color, width, UnitPixel, &mut p);
         GdipSetPenStartCap(p, LineCapRound);
@@ -597,8 +602,8 @@ impl Drop for G {
 }
 
 /// A pen with drawing helpers in a 20-unit design grid placed at (ox, oy) with scale k.
-struct Pen {
-    p: *mut GpPen,
+pub(crate) struct Pen {
+    pub(crate) p: *mut GpPen,
     g: *mut GpGraphics,
 }
 
@@ -608,10 +613,10 @@ impl Drop for Pen {
     }
 }
 
-struct Grid {
-    ox: f32,
-    oy: f32,
-    k: f32,
+pub(crate) struct Grid {
+    pub(crate) ox: f32,
+    pub(crate) oy: f32,
+    pub(crate) k: f32,
 }
 
 impl Grid {
@@ -624,10 +629,10 @@ impl Grid {
 }
 
 impl Pen {
-    unsafe fn line(&self, g: &Grid, x1: f32, y1: f32, x2: f32, y2: f32) {
+    pub(crate) unsafe fn line(&self, g: &Grid, x1: f32, y1: f32, x2: f32, y2: f32) {
         GdipDrawLine(self.g, self.p, g.x(x1), g.y(y1), g.x(x2), g.y(y2));
     }
-    unsafe fn poly(&self, g: &Grid, pts: &[(f32, f32)], closed: bool) {
+    pub(crate) unsafe fn poly(&self, g: &Grid, pts: &[(f32, f32)], closed: bool) {
         let mut v: Vec<PointF> = pts.iter().map(|(x, y)| PointF { X: g.x(*x), Y: g.y(*y) }).collect();
         if closed {
             v.push(v[0]);
@@ -689,7 +694,7 @@ fn stadium(cx: f32, cy: f32, len: f32, rad: f32, deg: f32) -> Vec<(f32, f32)> {
 }
 
 /// Draws an icon in a box of `size` pixels whose top-left is (x, y).
-unsafe fn draw_icon(gr: &G, act: Action, x: f32, y: f32, size: f32, color: u32) {
+pub(crate) unsafe fn draw_icon(gr: &G, act: Action, x: f32, y: f32, size: f32, color: u32) {
     use Action::*;
     let k = size / 20.0;
     let g = Grid { ox: x, oy: y, k };
@@ -816,7 +821,7 @@ unsafe fn draw_icon(gr: &G, act: Action, x: f32, y: f32, size: f32, color: u32) 
     }
 }
 
-unsafe fn caption_glyph(gr: &G, h: Hit, r: &RECT, color: u32, maximized: bool, k: f32) {
+pub(crate) unsafe fn caption_glyph(gr: &G, h: Hit, r: &RECT, color: u32, maximized: bool, k: f32) {
     let pen = gr.pen(color, k.max(1.0));
     let cx = ((r.left + r.right) / 2) as f32;
     let cy = ((r.top + r.bottom) / 2) as f32;
@@ -876,6 +881,9 @@ pub fn paint(wi: usize, hdc_out: HDC) {
             if c.status_h > 0 {
                 gr.fill_rect(div, &rect(0, c.status_top, width, c.status_top + 1));
             }
+            if c.title_row.bottom > c.title_row.top {
+                gr.fill_rect(argb(cref(a.palette.background)), &c.title_row);
+            }
             let fill = |h: Hit, r: &RECT| {
                 if c.pressed == Some(h) {
                     gr.fill_round(col.press | 0, r, 4.0 * k, false);
@@ -886,8 +894,18 @@ pub fn paint(wi: usize, hdc_out: HDC) {
             };
             for (h, r) in &c.items {
                 match *h {
+                    Hit::Home => {
+                        if w.home {
+                            gr.fill_round(argb(col.bar), r, 7.0 * k, true);
+                        } else if c.hot == Some(*h) {
+                            let mut hr = *r;
+                            hr.top += s(3);
+                            hr.bottom -= s(4);
+                            gr.fill_round(col.hover, &hr, 5.0 * k, false);
+                        }
+                    }
                     Hit::Tab(i) => {
-                        if i == w.active {
+                        if i == w.active && !w.home {
                             gr.fill_round(argb(col.bar), r, 7.0 * k, true);
                         } else {
                             if c.hot == Some(*h) || c.hot == Some(Hit::TabClose(i)) {
@@ -899,7 +917,7 @@ pub fn paint(wi: usize, hdc_out: HDC) {
                                 gr.fill_round(col.hover, &hr, 5.0 * k, false);
                             }
                             // A thin divider between inactive tabs.
-                            let next_active = i + 1 == w.active;
+                            let next_active = i + 1 == w.active && !w.home;
                             if !next_active {
                                 gr.fill_rect(
                                     div,
@@ -909,7 +927,7 @@ pub fn paint(wi: usize, hdc_out: HDC) {
                         }
                     }
                     Hit::TabClose(i) => {
-                        let show = i == w.active
+                        let show = (i == w.active && !w.home)
                             || c.hot == Some(Hit::Tab(i))
                             || c.hot == Some(*h);
                         if show {
@@ -1010,10 +1028,11 @@ pub fn paint(wi: usize, hdc_out: HDC) {
             let icon = LoadImageW(instance(), 1 as _, IMAGE_ICON, s(16), s(16), 0);
             if !icon.is_null() {
                 drop(gr);
+                let hr = rect_of(wi, Hit::Home).unwrap_or(rect(0, 0, s(40), c.title_h));
                 DrawIconEx(
                     hdc,
-                    s(14),
-                    (c.title_h - s(16)) / 2,
+                    (hr.left + hr.right - s(16)) / 2,
+                    (hr.top + hr.bottom - s(16)) / 2,
                     icon as HICON,
                     s(16),
                     s(16),
@@ -1047,7 +1066,7 @@ pub fn paint(wi: usize, hdc_out: HDC) {
                     let mut tr = *r;
                     tr.left += s(12);
                     tr.right -= s(36);
-                    let color = if i == w.active && c.active {
+                    let color = if i == w.active && !w.home && c.active {
                         col.text
                     } else {
                         col.subtle

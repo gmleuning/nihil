@@ -755,7 +755,7 @@ impl Settings {
         }
         let is_mgr = |b: &Binding| matches!(b, Binding::Action(a) if a.is_manager_action());
 
-        // Find clashes separately for the main window and the session manager.
+        // Find clashes separately for the main window and the start page.
         let mut owners: HashMap<(bool, Chord), Vec<Binding>> = HashMap::new();
         for (b, c) in &wanted {
             let v = owners.entry((is_mgr(b), *c)).or_default();
