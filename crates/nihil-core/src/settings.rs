@@ -20,7 +20,11 @@ pub fn default_settings_text() -> String {
             list.join(", ")
         ));
     }
-    TEMPLATE.replace("{shortcuts}\n", &lines)
+    // A Windows checkout with autocrlf gives the template CRLF line endings, so
+    // normalise before filling in the shortcuts.
+    TEMPLATE
+        .replace("\r\n", "\n")
+        .replace("{shortcuts}\n", &lines)
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -745,6 +749,12 @@ mod tests {
                 a.id()
             );
         }
+    }
+
+    #[test]
+    fn default_text_ignores_template_line_endings() {
+        assert!(!default_settings_text().contains("{shortcuts}"));
+        assert!(!default_settings_text().contains('\r'));
     }
 
     #[test]
