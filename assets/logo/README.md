@@ -9,8 +9,17 @@ The nihil logo is in place.
 - **`file.ico`** is the red circle alone, cut from the same artwork. It is the icon of files
   nihil opens (the file types it registers with Windows), so they look different from the
   program itself.
-- **`home-light.png`** and **`home-dark.png`** are the artwork at 480 pixels wide on a
-  transparent background, for the top of the start page; the dark one has white strokes.
+- **`home-light.png`** and **`home-dark.png`** are the NIHIL logotype for the top of the start
+  page: black letters for light themes, white for dark, on a transparent background. They come
+  from **`logotype-mask.png`** (white letters on black, 461 × 240), itself made from a
+  photograph of the lettering:
+
+  ```
+  magick logotype.jpg -colorspace gray -blur 0x2 -level 25%,75% -negate -trim +repage ^
+    -bordercolor black -border 60 -resize x240 -depth 8 logotype-mask.png
+  magick logotype-mask.png -background black -alpha shape -define png:color-type=6 home-light.png
+  magick logotype-mask.png -background white -alpha shape -define png:color-type=6 home-dark.png
+  ```
 
 The build picks up `nihil.ico` (icon resource 1: the program and its windows) and
 `file.ico` (icon resource 2: registered file types) automatically (`crates/nihil/build.rs`).
