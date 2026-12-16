@@ -1,16 +1,18 @@
-# Logo: placeholder
+# Logo
 
-The logo is not made yet. Until it is, nihil builds without an icon and Windows shows its
-generic program icon in the title bar, taskbar, Explorer and Open with.
+The nihil logo is in place.
 
-To add it, put the icon here as **`nihil.ico`**. The build picks it up automatically
-(`crates/nihil/build.rs`) and uses it for the program, its windows, and the file types
-nihil registers with Windows. No code changes are needed.
+- **`logo.png`** is the original artwork (3000 × 1373, a red circle above two black strokes).
+- **`nihil.ico`** is made from it: the white background made transparent, trimmed, centred on a
+  square canvas and stored at 16, 20, 24, 32, 40, 48, 64 and 256 pixels, 32-bit with transparency.
 
-What the `.ico` should contain, so it looks sharp everywhere Windows shows it:
+The build picks up `nihil.ico` automatically (`crates/nihil/build.rs`) and uses it for the
+program, its windows, and the file types nihil registers with Windows.
 
-- sizes 16, 20, 24, 32, 40, 48, 64 and 256 pixels;
-- 32-bit colour with transparency;
-- the 256-pixel size may be stored as PNG inside the `.ico`.
+To change the logo, replace `logo.png` and regenerate the icon, for example with ImageMagick:
 
-Any source files for the logo (SVG, drafts) can live in this folder too.
+```
+magick logo.png -fuzz 8% -transparent white -trim +repage -background none -gravity center ^
+  -extent "%[fx:max(w,h)*1.04]x%[fx:max(w,h)*1.04]" square.png
+magick square.png -define icon:auto-resize=256,64,48,40,32,24,20,16 nihil.ico
+```
