@@ -18,6 +18,8 @@ mod render;
 #[cfg(windows)]
 mod richedit;
 #[cfg(windows)]
+mod settings_page;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod win;
@@ -172,6 +174,7 @@ mod windows_main {
         }
 
         crate::chrome::start_gdiplus();
+        crate::chrome::load_builtin_font();
         crate::ui::register_classes();
         app::install(App::new(settings, settings_path, folder, read_only));
         let a = app();
@@ -202,6 +205,9 @@ mod windows_main {
     fn message_loop() {
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            if crate::settings_page::pre_translate(&msg) {
+                continue;
+            }
             if handle_key(&msg) {
                 continue;
             }

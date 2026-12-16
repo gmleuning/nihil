@@ -85,6 +85,7 @@ pub fn register_classes() {
         RegisterClassExW(&wc);
     }
     crate::manager::register_class();
+    crate::settings_page::register_class();
 }
 
 pub fn create_window(state: Option<&WindowState>) -> (HWND, Controls) {
@@ -189,16 +190,6 @@ pub fn create_window(state: Option<&WindowState>) -> (HWND, Controls) {
         hover_btn: std::ptr::null_mut(),
     };
     unsafe {
-        // Drop the Windows title bar: the tab strip takes its place (see WM_NCCALCSIZE).
-        SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            0,
-            0,
-            0,
-            0,
-            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
         DragAcceptFiles(hwnd, 1);
         SetTimer(hwnd, TIMER_TICK, 250, None);
     }
@@ -446,6 +437,7 @@ pub fn refresh_tabs(wi: usize) {
 
 /// Settings changed: menus are built when opened, so only the layout needs redoing.
 pub fn rebuild_menu(wi: usize) {
+    chrome::refresh_fonts(wi);
     layout(wi);
 }
 
@@ -921,6 +913,19 @@ unsafe fn paint_gutter(hwnd: HWND, gutter: i32) {
 // ---- the window procedure ---------------------------------------------------------------------------------
 
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // No Windows title bar: keep the resize borders but give the top to the tab strip.
+    // Handled before anything else, because Windows asks while the window is being created.
+    if msg == WM_NCCALCSIZE && wp != 0 {
+        let p = &mut *(lp as *mut NCCALCSIZE_PARAMS);
+        let top = p.rgrc[0].top;
+        let r = DefWindowProcW(hwnd, msg, wp, lp);
+        p.rgrc[0].top = top;
+        if chrome::is_maximized(hwnd) {
+            // A maximised window hangs its frame off-screen; keep the tabs on it.
+            p.rgrc[0].top += chrome::frame_thickness(hwnd);
+        }
+        return r;
+    }
     if !crate::app::started() {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -931,18 +936,6 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_SIZE => {
             layout(wi);
             0
-        }
-        // No Windows title bar: keep the resize borders but give the top to the tab strip.
-        WM_NCCALCSIZE if wp != 0 => {
-            let p = &mut *(lp as *mut NCCALCSIZE_PARAMS);
-            let top = p.rgrc[0].top;
-            let r = DefWindowProcW(hwnd, msg, wp, lp);
-            p.rgrc[0].top = top;
-            if chrome::is_maximized(hwnd) {
-                // A maximised window hangs its frame off-screen; keep the tabs on it.
-                p.rgrc[0].top += chrome::frame_thickness(hwnd);
-            }
-            r
         }
         WM_NCHITTEST => {
             let r = DefWindowProcW(hwnd, msg, wp, lp);

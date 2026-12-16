@@ -33,9 +33,10 @@ new_note_line_ending = "crlf"
 register_extensions = ["txt", "md", "markdown"]
 
 [editor]
-font = "Segoe UI"
+# "Hershey Roman Duplex" is built into nihil; any installed font works too.
+font = "Hershey Roman Duplex"
 # Sizes are in points.
-font_size = 11
+font_size = 12
 # Line height as a multiple of the font's own line height.
 line_height = 1.2
 # Font for inline code, code blocks and tables.
@@ -46,6 +47,11 @@ word_wrap = true
 tab_width = 4
 # true: the Tab key inserts spaces instead of a tab character.
 tab_inserts_spaces = false
+
+[interface]
+# Font for the tabs, menus, toolbar and status bar.
+font = "Hershey Roman Duplex"
+font_size = 11
 
 [theme]
 # "system" follows Windows' light or dark setting; or "light" or "dark".

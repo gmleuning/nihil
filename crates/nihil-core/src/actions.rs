@@ -98,7 +98,8 @@ actions! {
     CycleEncoding = "cycle_encoding", "Change encoding", [];
     CycleLineEnding = "cycle_line_ending", "Change line endings", [];
     // Settings and Windows
-    OpenSettings = "open_settings", "Settings file", ["Ctrl+,"];
+    SettingsPage = "settings_page", "Settings…", ["Ctrl+,"];
+    OpenSettings = "open_settings", "Settings file", [];
     WriteDefaultSettings = "write_default_settings", "Write a fresh settings file", [];
     RegisterWithWindows = "register_with_windows", "Register with Windows", [];
     OpenDefaultApps = "open_default_apps", "Open Default apps", [];

@@ -8,3 +8,4 @@ edition.workspace = true
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+toml_edit = "0.25.21"

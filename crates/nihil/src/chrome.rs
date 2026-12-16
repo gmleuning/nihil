@@ -129,17 +129,56 @@ pub fn start_gdiplus() {
     unsafe { GdiplusStartup(&mut token, &input, std::ptr::null_mut()) };
 }
 
+/// nihil's own font, A. V. Hershey's Roman Duplex, built into the program.
+static HERSHEY: &[u8] = include_bytes!("../../../assets/fonts/HersheyRomanDuplex.ttf");
+
+/// Makes the built-in font available to this process (and only this process).
+pub fn load_builtin_font() {
+    let mut count = 0u32;
+    unsafe {
+        AddFontMemResourceEx(
+            HERSHEY.as_ptr() as _,
+            HERSHEY.len() as u32,
+            std::ptr::null(),
+            &mut count,
+        );
+    }
+}
+
+/// The interface fonts: normal, and smaller for the status bar and text buttons.
 pub fn make_fonts(hwnd: HWND) -> (HFONT, HFONT) {
-    let mk = |px: i32| unsafe {
+    let (face, pt) = {
+        let i = &app().settings.interface;
+        (i.font.clone(), i.font_size.clamp(6.0, 32.0))
+    };
+    let mk = |pt: f32| unsafe {
         let mut lf: LOGFONTW = std::mem::zeroed();
-        lf.lfHeight = -scale(hwnd, px);
+        lf.lfHeight = -((pt * 96.0 / 72.0 * dpi_scale(hwnd)).round() as i32);
         lf.lfWeight = 400;
         lf.lfQuality = CLEARTYPE_QUALITY as u8;
-        let face = wide("Segoe UI");
-        lf.lfFaceName[..face.len()].copy_from_slice(&face);
+        let face = wide(&face);
+        let n = face.len().min(32);
+        lf.lfFaceName[..n].copy_from_slice(&face[..n]);
+        lf.lfFaceName[31] = 0;
         CreateFontIndirectW(&lf)
     };
-    (mk(14), mk(12))
+    (mk(pt), mk(pt - 1.5))
+}
+
+/// Settings changed: rebuild the interface fonts.
+pub fn refresh_fonts(wi: usize) {
+    let w = &mut app().windows[wi];
+    let (f, sf) = make_fonts(w.hwnd);
+    let c = &mut w.ui.chrome;
+    unsafe {
+        for old in [c.font, c.small_font] {
+            if !old.is_null() {
+                DeleteObject(old as _);
+            }
+        }
+    }
+    c.font = f;
+    c.small_font = sf;
 }
 
 /// The thickness of the invisible resize border, which also sits off-screen when maximised.

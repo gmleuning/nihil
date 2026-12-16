@@ -83,6 +83,7 @@ pub fn groups() -> Vec<(&'static str, Vec<Entry>)> {
         (
             "Settings",
             vec![
+                A(SettingsPage),
                 A(OpenSettings),
                 A(WriteDefaultSettings),
                 S,

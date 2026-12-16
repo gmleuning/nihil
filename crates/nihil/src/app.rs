@@ -1732,6 +1732,7 @@ impl App {
             }
             Action::CycleEncoding => self.cycle_format(wi, true),
             Action::CycleLineEnding => self.cycle_format(wi, false),
+            Action::SettingsPage => crate::settings_page::open(),
             Action::OpenSettings => {
                 let p = self.settings_path.clone();
                 self.open_path(wi, &p);

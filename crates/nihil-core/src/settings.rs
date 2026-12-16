@@ -33,6 +33,7 @@ pub struct Settings {
     pub session: Session,
     pub files: Files,
     pub editor: Editor,
+    pub interface: Interface,
     pub theme: Theme,
     pub markdown: Markdown,
     pub status_bar: StatusBar,
@@ -74,6 +75,27 @@ pub struct Editor {
     pub tab_width: u32,
     pub tab_inserts_spaces: bool,
 }
+
+/// The tabs, menus, toolbar and status bar.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Interface {
+    pub font: String,
+    /// In points.
+    pub font_size: f32,
+}
+
+impl Default for Interface {
+    fn default() -> Self {
+        Interface {
+            font: DEFAULT_FONT.into(),
+            font_size: 11.0,
+        }
+    }
+}
+
+/// nihil's own font, built into the program from A. V. Hershey's Roman Duplex.
+pub const DEFAULT_FONT: &str = "Hershey Roman Duplex";
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -213,6 +235,7 @@ impl Default for Settings {
             session: Session::default(),
             files: Files::default(),
             editor: Editor::default(),
+            interface: Interface::default(),
             theme: Theme::default(),
             markdown: Markdown::default(),
             status_bar: StatusBar::default(),
@@ -269,8 +292,8 @@ impl Default for Files {
 impl Default for Editor {
     fn default() -> Self {
         Editor {
-            font: "Segoe UI".into(),
-            font_size: 11.0,
+            font: DEFAULT_FONT.into(),
+            font_size: 12.0,
             line_height: 1.2,
             code_font: "Cascadia Mono".into(),
             code_font_size: 10.0,
@@ -885,7 +908,7 @@ mod tests {
     fn partial_file_uses_defaults() {
         let s = Settings::parse("[editor]\nfont_size = 14\n").unwrap();
         assert_eq!(s.editor.font_size, 14.0);
-        assert_eq!(s.editor.font, "Segoe UI");
+        assert_eq!(s.editor.font, DEFAULT_FONT);
         assert_eq!(s.shortcuts_for(Action::Find), vec!["Ctrl+F"]);
     }
 
