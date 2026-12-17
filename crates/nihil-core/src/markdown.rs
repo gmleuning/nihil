@@ -264,7 +264,9 @@ impl<'a> Parser<'a> {
                     // Optional closing sequence of #s, preceded by a space.
                     let trimmed_end = start + line.trim_end().len();
                     let mut content_end = trimmed_end;
-                    let tail = &text[content_start..trimmed_end];
+                    // A heading with only spaces after its #s ("# ") ends before its content
+                    // starts; read no tail then, or typing "# " would crash.
+                    let tail = &text[content_start.min(trimmed_end)..trimmed_end];
                     let hashes = tail.bytes().rev().take_while(|b| *b == b'#').count();
                     if hashes > 0 {
                         let before = &tail[..tail.len() - hashes];
@@ -738,6 +740,15 @@ mod tests {
 
     fn readable(text: &str) -> String {
         readable_text(text, &parse(text))
+    }
+
+    #[test]
+    fn heading_marks_with_only_spaces_after_them() {
+        for t in ["#", "# ", "#\t", "##  ", "# \nnext", "text\n#  \n"] {
+            let d = parse(t);
+            assert_eq!(d.headings.len(), 1, "{t:?}");
+            assert_eq!(readable_text(t, &d).trim(), t.replace('#', "").trim(), "{t:?}");
+        }
     }
 
     #[test]

@@ -121,6 +121,18 @@ impl Tab {
     }
 }
 
+fn tab_identity(tab: &Tab) -> String {
+    if let Some(file) = &tab.file {
+        if let Some(name) = file.file_name() {
+            return format!("file:{}", name.to_string_lossy());
+        }
+    }
+    tab.original
+        .as_ref()
+        .map(|path| format!("path:{}", path.display()))
+        .unwrap_or_default()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FindMode {
     Find,
@@ -141,6 +153,8 @@ pub struct Win {
     pub status_message: String,
     /// The start page is showing instead of a tab.
     pub home: bool,
+    /// Stable ids of two tabs shown together in the editor area.
+    pub split: Option<(u64, u64)>,
 }
 
 pub struct App {
@@ -322,6 +336,7 @@ impl App {
             results: Vec::new(),
             status_message: String::new(),
             home: false,
+            split: None,
         });
         self.last_window = id;
         self.windows.len() - 1
@@ -373,6 +388,23 @@ impl App {
                 t.word_wrap = self.settings.editor.word_wrap && !t.large;
                 self.windows[wi].tabs.push(t);
             }
+            if !ws.split_first.is_empty() && !ws.split_second.is_empty() {
+                let first = self.windows[wi]
+                    .tabs
+                    .iter()
+                    .find(|t| tab_identity(t) == ws.split_first)
+                    .map(|t| t.id);
+                let second = self.windows[wi]
+                    .tabs
+                    .iter()
+                    .find(|t| tab_identity(t) == ws.split_second)
+                    .map(|t| t.id);
+                if let (Some(first), Some(second)) = (first, second) {
+                    if first != second {
+                        self.windows[wi].split = Some((first, second));
+                    }
+                }
+            }
             // nihil starts on the start page; files being opened become the active tabs.
             self.windows[wi].active = ws.active_tab.min(self.windows[wi].tabs.len().max(1) - 1);
             if !opening_files {
@@ -419,6 +451,11 @@ impl App {
         let at = if w.tabs.is_empty() { 0 } else { w.active + 1 };
         w.tabs.insert(at, t);
         self.activate(wi, at);
+        let title = self.windows[wi].ui.title;
+        unsafe {
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(title);
+        }
+        send(title, 0x00B1, 0, -1);
         self.index_dirty = true;
     }
 
@@ -675,9 +712,18 @@ impl App {
         }
         self.windows[wi].active = ti;
         self.ensure_loaded(wi, ti);
+        let pair = self
+            .split_indices(wi)
+            .filter(|(first, second)| ti == *first || ti == *second);
+        if let Some((first, second)) = pair {
+            self.ensure_loaded(wi, first);
+            self.ensure_loaded(wi, second);
+        }
         for (i, t) in self.windows[wi].tabs.iter().enumerate() {
             if let Some(ed) = t.editor {
-                show(ed.hwnd, i == ti);
+                let visible = pair.is_some_and(|(first, second)| i == first || i == second)
+                    || (pair.is_none() && i == ti);
+                show(ed.hwnd, visible);
             }
         }
         ui::refresh_tabs(wi);
@@ -711,9 +757,39 @@ impl App {
         self.remove_tab(wi, ti, false);
     }
 
+    /// Deletes a tab's file in `open` for good, with no question (the start page's
+    /// delete asks). For a file from elsewhere only nihil's working copy goes; the
+    /// original is never touched.
+    pub fn trash_note(&mut self, wi: usize, ti: usize) {
+        if self.read_only || ti >= self.windows[wi].tabs.len() {
+            return;
+        }
+        let file = self.windows[wi].tabs[ti].file.clone();
+        self.discard_tab(wi, ti);
+        // Only ever a file inside the session folder.
+        if let Some(f) = file.filter(|f| f.starts_with(&self.session.root)) {
+            if let Err(e) = std::fs::remove_file(&f) {
+                if f.exists() {
+                    dialogs::warn(
+                        self.windows[wi].hwnd,
+                        &format!("Could not delete {}:\n{e}", f.display()),
+                    );
+                }
+            }
+            let _ = std::fs::remove_file(session::temp_path(&f));
+        }
+    }
+
     fn remove_tab(&mut self, wi: usize, ti: usize, shut: bool) {
         if ti >= self.windows[wi].tabs.len() {
             return;
+        }
+        let removed_id = self.windows[wi].tabs[ti].id;
+        if self.windows[wi]
+            .split
+            .is_some_and(|(first, second)| first == removed_id || second == removed_id)
+        {
+            self.windows[wi].split = None;
         }
         self.write_tab_now(wi, ti);
         let mut t = self.windows[wi].tabs.remove(ti);
@@ -882,26 +958,81 @@ impl App {
     }
 
     pub fn move_tab_to_new_window(&mut self, wi: usize) {
-        if self.windows[wi].tabs.len() < 2 {
+        let ti = self.windows[wi].active;
+        self.transfer_tab_to_new_window(wi, ti, false);
+    }
+
+    /// A dragged tab can be detached even when it is the window's only tab.
+    pub fn drag_tab_to_new_window(&mut self, wi: usize, ti: usize) {
+        self.transfer_tab_to_new_window(wi, ti, true);
+    }
+
+    fn transfer_tab_to_new_window(&mut self, wi: usize, ti: usize, allow_last: bool) {
+        if ti >= self.windows[wi].tabs.len() {
+            return;
+        }
+        if !allow_last && self.windows[wi].tabs.len() < 2 {
             self.set_status(wi, "This is the window's only tab");
             return;
         }
-        let ti = self.windows[wi].active;
         self.write_tab_now(wi, ti);
+        let moved_id = self.windows[wi].tabs[ti].id;
+        if self.windows[wi]
+            .split
+            .is_some_and(|(first, second)| first == moved_id || second == moved_id)
+        {
+            self.windows[wi].split = None;
+        }
         let mut t = self.windows[wi].tabs.remove(ti);
         if let Some(mut ed) = t.editor.take() {
             ed.destroy();
         }
-        let w = &mut self.windows[wi];
-        w.active = usize::MAX;
-        let next = ti.min(w.tabs.len() - 1);
-        self.activate(wi, next);
+        if self.windows[wi].tabs.is_empty() {
+            self.windows[wi].active = 0;
+            self.show_home(wi);
+        } else {
+            self.windows[wi].active = usize::MAX;
+            let next = ti.min(self.windows[wi].tabs.len() - 1);
+            self.activate(wi, next);
+        }
         let nw = self.open_window(None);
         self.windows[nw].tabs.push(t);
         self.activate(nw, 0);
         let ws = WindowState::default();
         ui::show_window(self.windows[nw].hwnd, &ws);
         self.index_dirty = true;
+    }
+
+    /// Displays two tabs together. Their order determines the left and right panes.
+    pub fn set_split(&mut self, wi: usize, first: u64, second: u64) {
+        if first == second {
+            return;
+        }
+        let Some(first_index) = self.windows[wi].tabs.iter().position(|t| t.id == first) else {
+            return;
+        };
+        if !self.windows[wi].tabs.iter().any(|t| t.id == second) {
+            return;
+        }
+        self.windows[wi].split = Some((first, second));
+        self.activate(wi, first_index);
+        self.index_dirty = true;
+    }
+
+    pub fn clear_split(&mut self, wi: usize) {
+        if self.windows[wi].split.take().is_some() {
+            self.activate(wi, self.windows[wi].active);
+            self.index_dirty = true;
+        }
+    }
+
+    pub fn split_indices(&self, wi: usize) -> Option<(usize, usize)> {
+        let (first, second) = self.windows.get(wi)?.split?;
+        let tabs = &self.windows[wi].tabs;
+        Some((
+            tabs.iter().position(|t| t.id == first)?,
+            tabs.iter().position(|t| t.id == second)?,
+        ))
     }
 
     // ---- editing events -------------------------------------------------------------------------
@@ -1078,9 +1209,19 @@ impl App {
         };
         for w in &self.windows {
             let p = ui::placement(w.hwnd);
+            let (split_first, split_second) = w
+                .split
+                .and_then(|(first, second)| {
+                    let first = w.tabs.iter().find(|t| t.id == first)?;
+                    let second = w.tabs.iter().find(|t| t.id == second)?;
+                    Some((tab_identity(first), tab_identity(second)))
+                })
+                .unwrap_or_default();
             idx.windows.push(WindowState {
                 id: w.id,
                 active_tab: w.active.min(w.tabs.len().saturating_sub(1)),
+                split_first,
+                split_second,
                 ..p
             });
             for t in &w.tabs {
@@ -1637,6 +1778,7 @@ impl App {
             Action::SaveAs => self.save_as(wi),
             Action::SaveAll => self.save_all(wi),
             Action::CloseTab => self.close_tab(wi, ti),
+            Action::TrashNote => self.trash_note(wi, ti),
             Action::ReopenClosedTab => self.reopen_closed(wi),
             Action::CloseWindow => self.close_window(wi),
             Action::Exit => self.exit(),
@@ -1659,6 +1801,21 @@ impl App {
             }
             Action::MoveTabRight => self.move_tab(wi, ti, ti + 1),
             Action::MoveTabToNewWindow => self.move_tab_to_new_window(wi),
+            Action::ToggleSideBySide => {
+                let active_id = self.windows[wi].tabs[ti].id;
+                let is_paired = self.windows[wi]
+                    .split
+                    .is_some_and(|(first, second)| first == active_id || second == active_id);
+                if is_paired {
+                    self.clear_split(wi);
+                } else if self.windows[wi].tabs.len() > 1 {
+                    let next = (ti + 1) % self.windows[wi].tabs.len();
+                    let other_id = self.windows[wi].tabs[next].id;
+                    self.set_split(wi, active_id, other_id);
+                } else {
+                    self.set_status(wi, "Open another tab to show notes side by side");
+                }
+            }
             Action::SessionManager => {
                 let w = &self.windows[wi];
                 if w.home && !w.tabs.is_empty() {

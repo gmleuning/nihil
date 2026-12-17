@@ -29,6 +29,9 @@ pub struct WindowState {
     pub height: i32,
     pub maximized: bool,
     pub active_tab: usize,
+    /// Stable tab identities for the two notes shown side by side.
+    pub split_first: String,
+    pub split_second: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -161,6 +164,9 @@ mod tests {
             height: 600,
             maximized: false,
             active_tab: 1,
+            split_first: "file:a.md".into(),
+            split_second: "file:b.txt".into(),
+            ..Default::default()
         });
         i.tabs.push(TabState {
             window: 1,

@@ -221,6 +221,7 @@ fn has_icon(a: Action) -> bool {
             | NumberedList
             | InsertLink
             | ClearFormatting
+            | TrashNote
             | Undo
             | Redo
             | Find
@@ -741,6 +742,13 @@ pub(crate) unsafe fn draw_icon(gr: &G, act: Action, x: f32, y: f32, size: f32, c
             thin.poly(&g, &stadium(7.2, 12.8, 9.5, 2.6, -45.0), true);
             thin.poly(&g, &stadium(12.8, 7.2, 9.5, 2.6, -45.0), true);
         }
+        TrashNote => {
+            thin.line(&g, 3.5, 5.5, 16.5, 5.5);
+            thin.poly(&g, &[(8.0, 5.5), (8.0, 3.0), (12.0, 3.0), (12.0, 5.5)], false);
+            thin.poly(&g, &[(5.0, 5.5), (6.0, 17.0), (14.0, 17.0), (15.0, 5.5)], false);
+            thin.line(&g, 8.5, 8.5, 8.75, 14.0);
+            thin.line(&g, 11.5, 8.5, 11.25, 14.0);
+        }
         ClearFormatting => {
             thin.line(&g, 3.5, 4.0, 13.5, 4.0);
             thin.line(&g, 8.5, 4.0, 8.5, 16.0);
@@ -1066,12 +1074,20 @@ pub fn paint(wi: usize, hdc_out: HDC) {
                     let mut tr = *r;
                     tr.left += s(12);
                     tr.right -= s(36);
+                    let paired = w
+                        .split
+                        .is_some_and(|(first, second)| first == t.id || second == t.id);
                     let color = if i == w.active && !w.home && c.active {
                         col.text
                     } else {
                         col.subtle
                     };
-                    draw(&t.label(), &tr, color, DT_LEFT | DT_END_ELLIPSIS);
+                    let label = if paired {
+                        format!("↔ {}", t.label())
+                    } else {
+                        t.label()
+                    };
+                    draw(&label, &tr, color, DT_LEFT | DT_END_ELLIPSIS);
                 }
                 Hit::Menu(i) => {
                     if let Some(m) = a.settings.menus.get(i) {

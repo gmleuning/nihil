@@ -45,6 +45,7 @@ actions! {
     SaveAs = "save_as", "Save as…", ["Ctrl+Shift+S"];
     SaveAll = "save_all", "Save all", ["Ctrl+Alt+S"];
     CloseTab = "close_tab", "Close tab", ["Ctrl+W", "Ctrl+F4"];
+    TrashNote = "trash_note", "Trash note", [];
     ReopenClosedTab = "reopen_closed_tab", "Reopen closed tab", ["Ctrl+Shift+T"];
     CloseWindow = "close_window", "Close window", ["Alt+F4", "Ctrl+Shift+W"];
     Exit = "exit", "Exit (close every window)", [];
@@ -54,6 +55,7 @@ actions! {
     MoveTabLeft = "move_tab_left", "Move tab left", ["Ctrl+Shift+PageUp"];
     MoveTabRight = "move_tab_right", "Move tab right", ["Ctrl+Shift+PageDown"];
     MoveTabToNewWindow = "move_tab_to_new_window", "Move tab to new window", [];
+    ToggleSideBySide = "toggle_side_by_side", "Toggle side-by-side view", ["Ctrl+Alt+V"];
     SessionManager = "session_manager", "Start page", ["Ctrl+Shift+M"];
     OpenSessionFolder = "open_session_folder", "Open session folder in Explorer", [];
     // Edit
@@ -128,9 +130,11 @@ impl Action {
             self,
             Save | SaveAs
                 | CloseTab
+                | TrashNote
                 | MoveTabLeft
                 | MoveTabRight
                 | MoveTabToNewWindow
+                | ToggleSideBySide
                 | Undo
                 | Redo
                 | Cut

@@ -195,7 +195,7 @@ pub fn default_menus() -> Vec<MenuDef> {
         MenuDef {
             name: "File".into(),
             items: strings(&[
-                "new_tab", "open", "save", "save_as", "-", "session_manager", "-", "close_tab",
+                "new_tab", "open", "save", "save_as", "-", "session_manager", "-", "close_tab", "trash_note",
             ]),
         },
         MenuDef {

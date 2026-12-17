@@ -38,6 +38,8 @@ const ID_TITLE: usize = 313;
 /// Menu ids: actions from 1000, styles from 3000.
 const MENU_ACTION: usize = 1000;
 const MENU_STYLE: usize = 3000;
+const MENU_TAB_SPLIT: usize = 5000;
+const MENU_TAB_UNSPLIT: usize = 5999;
 
 
 pub struct Controls {
@@ -453,15 +455,38 @@ pub fn layout(wi: usize) {
     let mut title_row = RECT { left: 0, top: y, right: 0, bottom: y };
     if w.home {
         move_window(c.home, 0, y, width, bottom - y);
-    } else if let Some(t) = tab {
-        if t.file.is_some() {
-            let th = title_height(hwnd, c.title_font);
-            let row = th + s(22);
-            move_window(c.title, s(14), y + s(16), width - s(28), th);
-            title_row = RECT { left: 0, top: y, right: width, bottom: y + row };
-            y += row;
+    } else {
+        let split = w.split.and_then(|(first, second)| {
+            let first = w.tabs.iter().position(|t| t.id == first)?;
+            let second = w.tabs.iter().position(|t| t.id == second)?;
+            (w.active == first || w.active == second).then_some((first, second))
+        });
+        if let Some(t) = tab {
+            if t.file.is_some() {
+                let th = title_height(hwnd, c.title_font);
+                let row = th + s(22);
+                move_window(c.title, s(14), y + s(16), width - s(28), th);
+                title_row = RECT {
+                    left: 0,
+                    top: y,
+                    right: width,
+                    bottom: y + row,
+                };
+                y += row;
+            }
         }
-        if let Some(ed) = t.editor {
+        if let Some((first, second)) = split {
+            let pane_width = width / 2;
+            for (ti, x, pane) in [
+                (first, 0, pane_width),
+                (second, pane_width, width - pane_width),
+            ] {
+                if let Some(ed) = w.tabs[ti].editor {
+                    move_window(ed.hwnd, x, y, pane, bottom - y);
+                    ed.set_left_gutter(s(18));
+                }
+            }
+        } else if let Some(ed) = tab.and_then(|t| t.editor) {
             move_window(ed.hwnd, 0, y, width, bottom - y);
             ed.set_left_gutter(s(18));
         }
@@ -814,6 +839,61 @@ pub fn styles_popup(wi: usize) {
     }
 }
 
+fn tab_context_menu(wi: usize, tab_index: usize) {
+    let a = app();
+    let Some(tab_id) = a.windows[wi].tabs.get(tab_index).map(|t| t.id) else {
+        return;
+    };
+    let hwnd = a.windows[wi].hwnd;
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return;
+    }
+    let paired = a.windows[wi]
+        .split
+        .is_some_and(|(first, second)| first == tab_id || second == tab_id);
+    unsafe {
+        if paired {
+            let label = wide("Stop showing side by side");
+            AppendMenuW(menu, MF_STRING, MENU_TAB_UNSPLIT, label.as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        }
+        let pair_menu = CreatePopupMenu();
+        for (i, tab) in a.windows[wi].tabs.iter().enumerate() {
+            if tab.id == tab_id {
+                continue;
+            }
+            let label = wide(&tab.label());
+            AppendMenuW(pair_menu, MF_STRING, MENU_TAB_SPLIT + i, label.as_ptr());
+        }
+        let label = wide("Show side by side with");
+        AppendMenuW(menu, MF_POPUP, pair_menu as usize, label.as_ptr());
+        let mut point: POINT = std::mem::zeroed();
+        GetCursorPos(&mut point);
+        SetForegroundWindow(hwnd);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        ) as usize;
+        DestroyMenu(menu);
+        if command == MENU_TAB_UNSPLIT {
+            app().clear_split(wi);
+        } else if command >= MENU_TAB_SPLIT
+            && command < MENU_TAB_SPLIT + app().windows[wi].tabs.len()
+        {
+            let other_index = command - MENU_TAB_SPLIT;
+            if let Some(other_id) = app().windows[wi].tabs.get(other_index).map(|t| t.id) {
+                app().set_split(wi, tab_id, other_id);
+            }
+        }
+    }
+}
+
 // ---- status bar ---------------------------------------------------------------------------------------
 
 pub fn set_status_parts(wi: usize, parts: &[String]) {
@@ -1161,7 +1241,19 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             chrome::track_leave(hwnd, wi);
             let h = chrome::hit(wi, x, y);
             if let Some(from) = app().windows[wi].ui.chrome.drag_from {
-                if let Some(Hit::Tab(to) | Hit::TabClose(to)) = h {
+                let mut screen = POINT { x, y };
+                let mut bounds: RECT = std::mem::zeroed();
+                ClientToScreen(hwnd, &mut screen);
+                GetWindowRect(hwnd, &mut bounds);
+                let outside = screen.x < bounds.left
+                    || screen.x >= bounds.right
+                    || screen.y < bounds.top
+                    || screen.y >= bounds.bottom;
+                if outside {
+                    app().windows[wi].ui.chrome.drag_from = None;
+                    ReleaseCapture();
+                    app().drag_tab_to_new_window(wi, from);
+                } else if let Some(Hit::Tab(to) | Hit::TabClose(to)) = h {
                     if to != from {
                         app().move_tab(wi, from, to);
                         app().windows[wi].ui.chrome.drag_from = Some(to);
@@ -1223,6 +1315,14 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if let Some(Hit::Tab(i) | Hit::TabClose(i)) = chrome::hit(wi, x, y) {
                 // Middle click closes a tab, as in Notepad.
                 app().close_tab(wi, i);
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = xy(lp);
+            if let Some(Hit::Tab(i) | Hit::TabClose(i)) = chrome::hit(wi, x, y) {
+                app().activate(wi, i);
+                tab_context_menu(wi, i);
             }
             0
         }

@@ -136,7 +136,7 @@ buttons = [
 # menus = [] at the very top of this file.
 [[menus]]
 name = "File"
-items = ["new_tab", "open", "save", "save_as", "-", "session_manager", "-", "close_tab"]
+items = ["new_tab", "open", "save", "save_as", "-", "session_manager", "-", "close_tab", "trash_note"]
 
 [[menus]]
 name = "Edit"
