@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p nihil-core
+
+  windows:
+    name: Build nihil.exe (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p nihil-core
+      - run: cargo build --release -p nihil
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nihil-exe
+          path: target/release/nihil.exe
