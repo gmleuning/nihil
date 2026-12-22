@@ -311,7 +311,7 @@ pub fn layout(wi: usize, width: i32, height: i32) -> (i32, i32) {
         }
         let menus_right = mx;
         let mut rx = width - s(6);
-        for h in [Hit::Settings, Hit::Session] {
+        for h in [Hit::Settings] {
             c.items.push((h, rect(rx - s(36), by, rx, by + bh)));
             rx -= s(38);
         }

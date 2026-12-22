@@ -1133,22 +1133,25 @@ unsafe fn paint_gutter(hwnd: HWND, gutter: i32) {
         return;
     }
     let ed = app().windows[wi].tabs[ti].editor.unwrap();
+    let zoom = app().windows[wi].tabs[ti].zoom.max(10) as f32 / 100.0;
     let r = client_rect(hwnd);
     let hdc = GetDC(hwnd);
-    let color = app().palette.mark;
+    // The mark colour, halfway to the background, so the arrows stay quiet.
+    let color = blend(app().palette.mark, app().palette.background);
     let brush = CreateSolidBrush(color);
     let pen = CreatePen(PS_SOLID, 1, color);
     let old_brush = SelectObject(hdc, brush as _);
     let old_pen = SelectObject(hdc, pen as _);
-    let u = (scale(hwnd, 9) / 2).max(3);
-    for (cp, folded) in marks {
+    let u = (scale(hwnd, 6) / 2).max(2);
+    for (cp, folded, level) in marks {
         let (_, y) = ed.pos_from_char(cp);
-        if y < r.top - 40 || y > r.bottom {
+        if y < r.top - 80 || y > r.bottom {
             continue;
         }
-        // A small triangle: pointing right when folded, down when open.
+        // A small triangle, centred on the heading's line of text: pointing right when
+        // folded, down when open.
         let cx = gutter / 2;
-        let cy = y + scale(hwnd, 9);
+        let cy = y + heading_cell_height(hwnd, hdc, level, zoom) / 2;
         let pts = if folded {
             [
                 POINT {
@@ -1187,6 +1190,37 @@ unsafe fn paint_gutter(hwnd: HWND, gutter: i32) {
     DeleteObject(brush as _);
     DeleteObject(pen as _);
     ReleaseDC(hwnd, hdc);
+}
+
+/// Two COLORREFs mixed half and half.
+fn blend(a: u32, b: u32) -> u32 {
+    let ch = |c: u32, shift: u32| (c >> shift) & 0xFF;
+    let mix = |shift: u32| ((ch(a, shift) + ch(b, shift)) / 2) << shift;
+    mix(0) | mix(8) | mix(16)
+}
+
+/// The height of a character cell in a heading of this level, as the editor draws it.
+unsafe fn heading_cell_height(hwnd: HWND, hdc: HDC, level: u8, zoom: f32) -> i32 {
+    let s = &app().settings;
+    let pt = s.editor.font_size * s.markdown.headings.scale(level) * zoom;
+    let mut lf: LOGFONTW = std::mem::zeroed();
+    lf.lfHeight = -((pt * 96.0 / 72.0 * dpi_scale(hwnd)).round() as i32).max(1);
+    lf.lfWeight = if s.markdown.headings.bold { 700 } else { 400 };
+    let face = wide(&s.editor.font);
+    let n = face.len().min(32);
+    lf.lfFaceName[..n].copy_from_slice(&face[..n]);
+    lf.lfFaceName[31] = 0;
+    let font = CreateFontIndirectW(&lf);
+    let old = SelectObject(hdc, font as _);
+    let mut tm: TEXTMETRICW = std::mem::zeroed();
+    let h = if GetTextMetricsW(hdc, &mut tm) != 0 {
+        tm.tmHeight
+    } else {
+        -lf.lfHeight
+    };
+    SelectObject(hdc, old);
+    DeleteObject(font as _);
+    h
 }
 
 // ---- the window procedure ---------------------------------------------------------------------------------

@@ -847,6 +847,9 @@ impl App {
 
     /// Shows the start page in place of the active tab.
     pub fn show_home(&mut self, wi: usize) {
+        if !self.windows[wi].home {
+            self.windows[wi].ui.home_state.shut_shown = false;
+        }
         let ti = self.windows[wi].active;
         if ti < self.windows[wi].tabs.len() {
             self.write_tab(wi, ti);
@@ -2337,7 +2340,8 @@ impl App {
     }
 
     /// Heading lines on screen, for the fold arrows: (cp of line start, folded, foldable).
-    pub fn heading_marks(&self, wi: usize, ti: usize) -> Vec<(usize, bool)> {
+    /// Each foldable heading on show: its first character, whether it is folded, its level.
+    pub fn heading_marks(&self, wi: usize, ti: usize) -> Vec<(usize, bool, u8)> {
         let t = &self.windows[wi].tabs[ti];
         if t.view != View::Formatted {
             return Vec::new();
@@ -2356,7 +2360,7 @@ impl App {
             })
             .map(|h| {
                 let line = t.text[..h.line_start].matches('\n').count();
-                (pos.cp(h.line_start), t.folded.contains(&line))
+                (pos.cp(h.line_start), t.folded.contains(&line), h.level)
             })
             .collect()
     }

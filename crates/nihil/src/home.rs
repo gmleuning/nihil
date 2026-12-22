@@ -68,6 +68,8 @@ pub enum Part {
     Delete(usize),
     NewNote,
     OpenFolder,
+    /// The "Shut" heading: shows or hides the shut notes.
+    ShutHeading,
 }
 
 #[derive(Default)]
@@ -83,6 +85,8 @@ pub struct State {
     logo: RECT,
     /// Section headings, in content coordinates: (text, top).
     heads: Vec<(String, i32)>,
+    /// Whether the shut notes are listed. They start hidden each time the page opens.
+    pub shut_shown: bool,
 }
 
 pub fn register_class() {
@@ -209,6 +213,7 @@ pub fn lay_out(wi: usize) {
     let w = &mut a.windows[wi];
     let hwnd = w.ui.home;
     let font = w.ui.chrome.font;
+    let small = w.ui.chrome.small_font;
     let s = |px| scale(hwnd, px);
     let r = client_rect(hwnd);
     let col_w = (r.right - s(48)).clamp(s(200), s(760));
@@ -244,12 +249,7 @@ pub fn lay_out(wi: usize) {
         st.heads.push(("Nothing open. New note starts one.".into(), y));
         y += row_h;
     }
-    for i in 0..st.rows.len() {
-        if i == open_n {
-            y += s(24);
-            st.heads.push((format!("Shut  ·  {shut_n}"), y));
-            y += s(40);
-        }
+    let push_row = |st: &mut State, i: usize, y: i32| {
         let rr = rect(left, y, right, y + row_h);
         let b = s(28);
         let br = rect(
@@ -264,7 +264,29 @@ pub fn lay_out(wi: usize) {
             st.items.push((Part::Delete(i), br));
         }
         st.items.push((Part::Row(i), rr));
+    };
+    for i in 0..open_n {
+        push_row(st, i, y);
         y += row_h;
+    }
+    if shut_n > 0 {
+        y += s(24);
+        let text = format!("Shut  ·  {shut_n}");
+        let tw = chrome::text_width(hwnd, small, &text);
+        st.heads.push((text, y));
+        st.items.push((
+            Part::ShutHeading,
+            rect(left, y - s(4), left + s(32) + tw + s(10), y + s(28)),
+        ));
+        y += s(40);
+        if st.shut_shown {
+            for i in open_n..st.rows.len() {
+                push_row(st, i, y);
+                y += row_h;
+            }
+        } else if st.sel.is_some_and(|i| i >= open_n) {
+            st.sel = None;
+        }
     }
     st.content_h = y + s(36);
     st.scroll = st.scroll.clamp(0, (st.content_h - r.bottom).max(0));
@@ -352,6 +374,11 @@ unsafe fn paint(wi: usize, hdc_out: HDC) {
                         bin(&gr, &r, c, k);
                     }
                 }
+                Part::ShutHeading => {
+                    if hot {
+                        gr.fill_round(col.hover, &r, 4.0 * k, false);
+                    }
+                }
                 Part::NewNote | Part::OpenFolder => {
                     if hot {
                         gr.fill_round(col.hover, &r, 4.0 * k, false);
@@ -394,10 +421,22 @@ unsafe fn paint(wi: usize, hdc_out: HDC) {
         .find(|(p, _)| matches!(p, Part::Row(_)))
         .map(|(_, r)| r.left)
         .unwrap_or_else(|| (width - s(760).min(width - s(48))) / 2);
+    let shut_head = st
+        .items
+        .iter()
+        .find(|(p, _)| *p == Part::ShutHeading)
+        .map(|(_, r)| r.top + s(4));
     for (text, top) in &st.heads {
-        let r = rect(first_left + s(10), top - st.scroll, width, top + s(24) - st.scroll);
+        let is_shut = shut_head == Some(*top);
+        let indent = if is_shut { s(32) } else { s(10) };
+        let r = rect(first_left + indent, top - st.scroll, width, top + s(24) - st.scroll);
         SelectObject(hdc, small as _);
         draw(text, &r, subtle, DT_LEFT);
+        if is_shut {
+            // The same small arrow as beside headings in the editor: right when the
+            // list is hidden, down when it shows.
+            disclosure(hdc, first_left + s(18), top - st.scroll + s(12), s(6) / 2, st.shut_shown, subtle);
+        }
     }
     for (p, r) in &st.items {
         let r = off(r);
@@ -438,6 +477,33 @@ unsafe fn paint(wi: usize, hdc_out: HDC) {
     SelectObject(hdc, old_bmp);
     DeleteObject(bmp as _);
     DeleteDC(hdc);
+}
+
+/// A small filled triangle centred on (cx, cy).
+unsafe fn disclosure(hdc: HDC, cx: i32, cy: i32, u: i32, open: bool, color: u32) {
+    let u = u.max(2);
+    let pts = if open {
+        [
+            POINT { x: cx - u, y: cy - u / 2 },
+            POINT { x: cx + u, y: cy - u / 2 },
+            POINT { x: cx, y: cy + u / 2 + 1 },
+        ]
+    } else {
+        [
+            POINT { x: cx - u / 2, y: cy - u },
+            POINT { x: cx - u / 2, y: cy + u },
+            POINT { x: cx + u / 2 + 1, y: cy },
+        ]
+    };
+    let brush = CreateSolidBrush(color);
+    let pen = CreatePen(PS_SOLID, 1, color);
+    let old_brush = SelectObject(hdc, brush as _);
+    let old_pen = SelectObject(hdc, pen as _);
+    Polygon(hdc, pts.as_ptr(), 3);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(brush as _);
+    DeleteObject(pen as _);
 }
 
 /// A waste bin, in line with the other icons.
@@ -551,6 +617,12 @@ fn click(wi: usize, p: Part) {
         }
         Part::NewNote => app().run(wi, Action::NewTab),
         Part::OpenFolder => run(wi, Action::ManagerOpenFolder),
+        Part::ShutHeading => {
+            let st = &mut app().windows[wi].ui.home_state;
+            st.shut_shown = !st.shut_shown;
+            lay_out(wi);
+            unsafe { InvalidateRect(app().windows[wi].ui.home, std::ptr::null(), 0) };
+        }
     }
 }
 
@@ -565,10 +637,16 @@ fn set_hot(wi: usize, p: Option<Part>) {
 fn move_sel(wi: usize, delta: i32) {
     let w = &mut app().windows[wi];
     let st = &mut w.ui.home_state;
-    if st.rows.is_empty() {
+    // Only the notes on show: shut ones only while their list is open.
+    let shown = if st.shut_shown {
+        st.rows.len()
+    } else {
+        st.rows.iter().filter(|r| r.open).count()
+    };
+    if shown == 0 {
         return;
     }
-    let n = st.rows.len() as i32;
+    let n = shown as i32;
     let next = match st.sel {
         None => {
             if delta > 0 {
