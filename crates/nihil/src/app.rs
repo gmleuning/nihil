@@ -16,7 +16,7 @@ use nihil_core::actions::Action;
 use nihil_core::edit::{self, Edit};
 use nihil_core::find::{self, Search};
 use nihil_core::index::{Index, TabState, UnsavedOriginal, WindowState};
-use nihil_core::markdown::{self, Doc};
+use nihil_core::markdown::{self, Doc, FoldMark};
 use nihil_core::session::{self, SessionFolder};
 use nihil_core::settings::{Binding, Keymap, Settings};
 use nihil_core::textfile::{self, Encoding, LineEnding};
@@ -50,7 +50,12 @@ pub struct Tab {
     pub last_edit: Option<Instant>,
     pub first_pending: Option<Instant>,
     pub render_due: Option<Instant>,
+    /// The Markdown as of the last render. Its offsets are into the text as it was then, so
+    /// they must not be used to slice `text`, which is updated on every keystroke.
     pub doc: Option<Doc>,
+    /// The fold arrows, kept in step with every edit so that painting needs no text.
+    pub fold_marks: Vec<FoldMark>,
+    pub text_len: usize,
     pub text: String,
     pub reveal_line: Option<usize>,
     pub caret_line: usize,
@@ -82,6 +87,8 @@ impl Tab {
             first_pending: None,
             render_due: None,
             doc: None,
+            fold_marks: Vec::new(),
+            text_len: 0,
             text: String::new(),
             reveal_line: None,
             caret_line: 0,
@@ -1081,6 +1088,9 @@ impl App {
             t.line_count = new_lines;
         }
         t.text = text;
+        let new_len = ed.len();
+        markdown::shift_marks(&mut t.fold_marks, t.text_len, new_len, ed.selection().1);
+        t.text_len = new_len;
         if t.file.is_some() {
             t.pending_write = true;
             t.first_pending.get_or_insert(now);
@@ -1142,7 +1152,9 @@ impl App {
             .map(|i| caret_byte + i)
             .unwrap_or(t.text.len());
         t.reveal_line = Some(ed.line_from_char(ed.selection().0));
-        let folds = fold_ranges(&t.text, t.doc.as_ref(), &t.folded);
+        let folds = fold_ranges(t.doc.as_ref(), &t.folded);
+        t.text_len = pos.0.len_utf16();
+        t.fold_marks = fold_marks(t.doc.as_ref(), &t.folded, &folds, &pos);
         let input = RenderInput {
             text: &t.text,
             doc: t.doc.as_ref(),
@@ -2058,8 +2070,7 @@ impl App {
             self.set_status(wi, "The cursor is not in a section under a heading");
             return;
         };
-        let line = text[..h.line_start].matches('\n').count();
-        self.set_fold(wi, ti, line, want);
+        self.set_fold(wi, ti, h.line, want);
         // Keep the cursor visible: put it on the heading.
         if let Some(ed) = self.windows[wi].tabs[ti].editor {
             let p = pos.cp(h.line_end);
@@ -2094,7 +2105,7 @@ impl App {
                     let r = h.fold_range();
                     r.1 > r.0
                 })
-                .map(|h| t.text[..h.line_start].matches('\n').count())
+                .map(|h| h.line)
                 .collect();
         } else {
             t.folded.clear();
@@ -2111,12 +2122,11 @@ impl App {
         }
         let doc = markdown::parse(&t.text);
         let before = t.folded.len();
-        let text = &t.text;
         t.folded.retain(|line| {
             let hidden = doc
                 .headings
                 .iter()
-                .find(|h| text[..h.line_start].matches('\n').count() == *line)
+                .find(|h| h.line == *line)
                 .map(|h| h.fold_range());
             !hidden.is_some_and(|(a, b)| byte >= a && byte < b.max(a + 1))
         });
@@ -2352,55 +2362,57 @@ impl App {
         false
     }
 
-    /// Heading lines on screen, for the fold arrows: (cp of line start, folded, foldable).
-    /// Each foldable heading on show: its first character, whether it is folded, its level.
-    pub fn heading_marks(&self, wi: usize, ti: usize) -> Vec<(usize, bool, u8)> {
-        let t = &self.windows[wi].tabs[ti];
-        if t.view != View::Formatted {
-            return Vec::new();
-        }
-        let Some(doc) = &t.doc else { return Vec::new() };
-        let pos = Positions::new(&t.text);
-        let hidden = fold_ranges(&t.text, Some(doc), &t.folded);
-        doc.headings
-            .iter()
-            .filter(|h| {
-                let r = h.fold_range();
-                r.1 > r.0
-                    && !hidden
-                        .iter()
-                        .any(|(a, b)| h.line_start >= *a && h.line_start < *b)
-            })
-            .map(|h| {
-                let line = t.text[..h.line_start].matches('\n').count();
-                (pos.cp(h.line_start), t.folded.contains(&line), h.level)
-            })
-            .collect()
-    }
-
     pub fn toggle_fold_at_line(&mut self, wi: usize, ti: usize, cp: usize) {
+        // An edit is not parsed yet: do that first, so the click finds the right heading.
+        if self.windows[wi].tabs[ti].render_due.is_some() {
+            self.render_now(wi, ti);
+        }
         let t = &self.windows[wi].tabs[ti];
         let Some(doc) = &t.doc else { return };
         let pos = Positions::new(&t.text);
         let b = pos.byte(cp);
-        if let Some(h) = doc.heading_at_line(b) {
-            let line = t.text[..h.line_start].matches('\n').count();
+        if let Some(line) = doc.heading_at_line(b).map(|h| h.line) {
             self.set_fold(wi, ti, line, None);
         }
     }
 }
 
 /// Byte ranges hidden by folds.
-pub fn fold_ranges(text: &str, doc: Option<&Doc>, folded: &[usize]) -> Vec<(usize, usize)> {
+pub fn fold_ranges(doc: Option<&Doc>, folded: &[usize]) -> Vec<(usize, usize)> {
     let Some(doc) = doc else { return Vec::new() };
     if folded.is_empty() {
         return Vec::new();
     }
     doc.headings
         .iter()
-        .filter(|h| folded.contains(&text[..h.line_start].matches('\n').count()))
+        .filter(|h| folded.contains(&h.line))
         .map(|h| h.fold_range())
         .filter(|(a, b)| b > a)
+        .collect()
+}
+
+/// The fold arrow of each heading that has something to fold and is not itself hidden.
+fn fold_marks(
+    doc: Option<&Doc>,
+    folded: &[usize],
+    hidden: &[(usize, usize)],
+    pos: &Positions,
+) -> Vec<FoldMark> {
+    let Some(doc) = doc else { return Vec::new() };
+    doc.headings
+        .iter()
+        .filter(|h| {
+            let (start, end) = h.fold_range();
+            end > start
+                && !hidden
+                    .iter()
+                    .any(|(a, b)| h.line_start >= *a && h.line_start < *b)
+        })
+        .map(|h| FoldMark {
+            cp: pos.cp(h.line_start),
+            level: h.level,
+            folded: folded.contains(&h.line),
+        })
         .collect()
 }
 

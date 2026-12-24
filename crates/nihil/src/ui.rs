@@ -5,6 +5,7 @@ use crate::chrome::{self, Chrome, Hit};
 use crate::win::*;
 use nihil_core::actions::Action;
 use nihil_core::index::WindowState;
+use nihil_core::markdown::FoldMark;
 use nihil_core::menus::Entry;
 use nihil_core::settings::Binding;
 use windows_sys::Win32::Foundation::*;
@@ -1128,7 +1129,7 @@ unsafe fn paint_gutter(hwnd: HWND, gutter: i32) {
     let Some((wi, ti)) = app().find_editor(hwnd) else {
         return;
     };
-    let marks = app().heading_marks(wi, ti);
+    let marks = &app().windows[wi].tabs[ti].fold_marks;
     if marks.is_empty() {
         return;
     }
@@ -1143,7 +1144,7 @@ unsafe fn paint_gutter(hwnd: HWND, gutter: i32) {
     let old_brush = SelectObject(hdc, brush as _);
     let old_pen = SelectObject(hdc, pen as _);
     let u = (scale(hwnd, 6) / 2).max(2);
-    for (cp, folded, level) in marks {
+    for &FoldMark { cp, level, folded } in marks {
         let (_, y) = ed.pos_from_char(cp);
         if y < r.top - 80 || y > r.bottom {
             continue;

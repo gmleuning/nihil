@@ -170,7 +170,7 @@ pub fn toggle_wrap(text: &str, sel: (usize, usize), mark: &str) -> Edit {
     if inner.len() >= 2 * n
         && inner.starts_with(mark)
         && inner.ends_with(mark)
-        && !is_longer_run(inner, mark)
+        && !is_longer_run(inner.as_bytes(), mark)
     {
         let stripped = inner[n..inner.len() - n].to_string();
         let len = stripped.len();
@@ -181,13 +181,13 @@ pub fn toggle_wrap(text: &str, sel: (usize, usize), mark: &str) -> Edit {
             select: (s, s + len),
         };
     }
-    // Marks just outside it.
-    if s >= n
-        && e + n <= text.len()
-        && &text[s - n..s] == mark
-        && &text[e..e + n] == mark
+    // Marks just outside it. Compared as bytes, because a few bytes back from the selection
+    // can be the middle of a character: 한 takes three.
+    let bytes = text.as_bytes();
+    if bytes[..s].ends_with(mark.as_bytes())
+        && bytes[e..].starts_with(mark.as_bytes())
         && !is_longer_run(
-            &text[s.saturating_sub(n + 1)..(e + n + 1).min(text.len())],
+            &bytes[s.saturating_sub(n + 1)..(e + n + 1).min(bytes.len())],
             mark,
         )
     {
@@ -217,10 +217,10 @@ pub fn toggle_wrap(text: &str, sel: (usize, usize), mark: &str) -> Edit {
 }
 
 /// `*` inside `**bold**` must not be read as italic marks.
-fn is_longer_run(s: &str, mark: &str) -> bool {
+fn is_longer_run(s: &[u8], mark: &str) -> bool {
     let ch = mark.as_bytes()[0];
-    let lead = s.bytes().take_while(|b| *b == ch).count();
-    let trail = s.bytes().rev().take_while(|b| *b == ch).count();
+    let lead = s.iter().take_while(|b| **b == ch).count();
+    let trail = s.iter().rev().take_while(|b| **b == ch).count();
     lead > mark.len() && lead != 3 || trail > mark.len() && trail != 3
 }
 
@@ -298,6 +298,19 @@ mod tests {
 
     fn run(text: &str, sel: (usize, usize), f: impl Fn(&str, (usize, usize)) -> Edit) -> String {
         apply(text, &f(text, sel))
+    }
+
+    #[test]
+    fn bold_and_italic_next_to_hangul() {
+        // The bytes just before the selection are the middle of a syllable.
+        let t = "한글 메모";
+        let e = toggle_wrap(t, (7, 13), "**");
+        assert_eq!(apply(t, &e), "한글 **메모**");
+        let e = toggle_wrap(t, (6, 6), "*");
+        assert_eq!(apply(t, &e), "한글** 메모");
+        let t = "한**글**자";
+        let e = toggle_wrap(t, (5, 8), "**");
+        assert_eq!(apply(t, &e), "한글자");
     }
 
     #[test]

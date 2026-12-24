@@ -44,6 +44,8 @@ pub struct Span {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heading {
     pub level: u8,
+    /// Number of the heading's line in the text, counting from 0.
+    pub line: usize,
     /// Start of the heading line.
     pub line_start: usize,
     /// End of the heading line, before its `\n`.
@@ -105,6 +107,32 @@ impl Doc {
     pub fn link_at(&self, pos: usize) -> Option<&LinkTarget> {
         self.links.iter().find(|l| l.start <= pos && pos < l.end)
     }
+}
+
+/// Where to draw the fold arrow of one heading. Unlike a [`Heading`] this stands on its
+/// own: it is never used to index into the text, which may have been edited since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldMark {
+    /// The heading's first character, in UTF-16 units.
+    pub cp: usize,
+    pub level: u8,
+    pub folded: bool,
+}
+
+/// Keeps fold arrows beside their headings between an edit and the next parse. The edit
+/// changed the text's length from `old_len` to `new_len` and left the cursor at `caret`
+/// (all in UTF-16 units). Arrows of headings that were edited away are dropped.
+pub fn shift_marks(marks: &mut Vec<FoldMark>, old_len: usize, new_len: usize, caret: usize) {
+    // Everything after the cursor is unchanged, so it sat this far into the old text.
+    let old_end = (caret + old_len).saturating_sub(new_len);
+    marks.retain_mut(|m| {
+        if m.cp >= old_end {
+            m.cp = (m.cp + new_len).saturating_sub(old_len);
+            true
+        } else {
+            m.cp < caret
+        }
+    });
 }
 
 /// The text a reader sees in the formatted view: the text with every mark removed.
@@ -285,6 +313,7 @@ impl<'a> Parser<'a> {
                     self.span(start, end, Kind::Heading(level as u8));
                     self.doc.headings.push(Heading {
                         level: level as u8,
+                        line: i,
                         line_start: start,
                         line_end: end,
                         section_end: end,
@@ -749,6 +778,37 @@ mod tests {
             assert_eq!(d.headings.len(), 1, "{t:?}");
             assert_eq!(readable_text(t, &d).trim(), t.replace('#', "").trim(), "{t:?}");
         }
+    }
+
+    #[test]
+    fn heading_line_numbers() {
+        let t = "intro\n# 제목\n본문\n\n```\n# code\n```\n## 둘째\n";
+        let lines: Vec<usize> = parse(t).headings.iter().map(|h| h.line).collect();
+        assert_eq!(lines, [1, 7]);
+    }
+
+    #[test]
+    fn fold_marks_follow_edits() {
+        let mark = |cp| FoldMark {
+            cp,
+            level: 1,
+            folded: false,
+        };
+        let after = |cps: &[usize], old, new, caret| {
+            let mut m: Vec<FoldMark> = cps.iter().map(|c| mark(*c)).collect();
+            shift_marks(&mut m, old, new, caret);
+            m.iter().map(|m| m.cp).collect::<Vec<_>>()
+        };
+        // One syllable typed at 6: only the heading below moves.
+        assert_eq!(after(&[0, 10], 20, 21, 7), [0, 11]);
+        // Typed right before a heading.
+        assert_eq!(after(&[0, 10], 20, 21, 11), [0, 11]);
+        // Backspace at 7.
+        assert_eq!(after(&[0, 10], 20, 19, 6), [0, 9]);
+        // Characters 3 to 12 deleted, with a heading in them.
+        assert_eq!(after(&[0, 10, 15], 20, 11, 3), [0, 6]);
+        // Everything deleted.
+        assert_eq!(after(&[4, 10], 20, 0, 0), Vec::<usize>::new());
     }
 
     #[test]
