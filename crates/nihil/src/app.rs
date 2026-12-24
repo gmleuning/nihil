@@ -54,6 +54,12 @@ pub struct Tab {
     pub composing: bool,
     /// An input method has touched the note, which RichEdit does not always report as a change.
     pub check_text: bool,
+    /// The styling the editor has, or `None` if it is not known.
+    pub styled: Option<render::Styled>,
+    /// The count in the status bar, with the view and mode it was made for.
+    pub count: Option<(View, String, String)>,
+    /// The text has changed since it was counted.
+    pub count_due: bool,
     /// The Markdown as of the last render. Its offsets are into the text as it was then, so
     /// they must not be used to slice `text`, which is updated on every keystroke.
     pub doc: Option<Doc>,
@@ -68,6 +74,14 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// Takes the editor's text after an edit.
+    fn follow_edit(&mut self, text: String) {
+        if let Some(st) = &mut self.styled {
+            st.follow_edit(&self.text, &text);
+        }
+        self.text = text;
+    }
+
     pub fn new(id: u64) -> Tab {
         Tab {
             id,
@@ -92,6 +106,9 @@ impl Tab {
             render_due: None,
             composing: false,
             check_text: false,
+            styled: None,
+            count: None,
+            count_due: false,
             doc: None,
             fold_marks: Vec::new(),
             text_len: 0,
@@ -696,6 +713,8 @@ impl App {
             }
         }
         t.text = decoded.text;
+        t.styled = None;
+        t.count = None;
         t.line_count = t.text.matches('\n').count() + 1;
         t.editor = Some(ed);
         let caret = t.caret.min(ed.len());
@@ -795,13 +814,20 @@ impl App {
         self.discard_tab(wi, ti);
         // Only ever a file inside the session folder.
         if let Some(f) = file.filter(|f| f.starts_with(&self.session.root)) {
-            let hwnd = self.windows.get(wi).map(|w| w.hwnd).unwrap_or(std::ptr::null_mut());
+            let hwnd = self
+                .windows
+                .get(wi)
+                .map(|w| w.hwnd)
+                .unwrap_or(std::ptr::null_mut());
             match recycle(hwnd, &f) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(session::temp_path(&f));
                     if let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) {
                         if wi < self.windows.len() {
-                            self.set_status(wi, &format!("{} is in the Recycle Bin", session::tab_label(&name)));
+                            self.set_status(
+                                wi,
+                                &format!("{} is in the Recycle Bin", session::tab_label(&name)),
+                            );
                         }
                     }
                 }
@@ -1117,7 +1143,8 @@ impl App {
             }
             t.line_count = new_lines;
         }
-        t.text = text;
+        t.follow_edit(text);
+        t.count_due = true;
         let new_len = ed.len();
         markdown::shift_marks(&mut t.fold_marks, t.text_len, new_len, ed.selection().1);
         t.text_len = new_len;
@@ -1202,7 +1229,7 @@ impl App {
         let t = &mut self.windows[wi].tabs[ti];
         t.render_due = None;
         if t.text.len() != 0 || ed.len() != 0 {
-            t.text = ed.text();
+            t.follow_edit(ed.text());
         }
         t.doc = if t.view == View::Formatted && !t.large {
             Some(markdown::parse(&t.text))
@@ -1227,11 +1254,12 @@ impl App {
             reveal: Some((line_start, line_end)),
             folds: &folds,
         };
-        render::render(&ed, &input, s, &pal);
+        let worked = render::render(&ed, &input, s, &pal, &mut t.styled);
         // Styling never changes text. If something else did meanwhile, put it back.
-        if ed.text() != t.text {
+        if worked && ed.text() != t.text {
             crate::crash::note("the text changed while it was being restyled; put back");
             ed.set_text(&t.text);
+            t.styled = None;
             let caret = t.caret.min(ed.len());
             ed.set_selection(caret, caret);
             t.render_due = Some(Instant::now());
@@ -1335,7 +1363,9 @@ impl App {
         self.index_dirty = true;
         self.set_status(
             wi,
-            &format!("{name} was changed by another program. Both versions are in the session folder."),
+            &format!(
+                "{name} was changed by another program. Both versions are in the session folder."
+            ),
         );
     }
 
@@ -1557,6 +1587,14 @@ impl App {
         for wi in 0..self.windows.len() {
             for ti in 0..self.windows[wi].tabs.len() {
                 self.catch_up(wi, ti);
+                let t = &mut self.windows[wi].tabs[ti];
+                if t.count_due {
+                    t.count_due = false;
+                    t.count = None;
+                    if ti == self.windows[wi].active {
+                        self.update_status(wi);
+                    }
+                }
                 let t = &self.windows[wi].tabs[ti];
                 // A syllable being composed is left alone; styling waits until it is done.
                 let composing = t.composing || t.editor.is_some_and(|e| e.has_composition_string());
@@ -1776,6 +1814,8 @@ impl App {
         ed.set_text(&d.text);
         ed.set_selection(sel.0.min(ed.len()), sel.0.min(ed.len()));
         t.text = d.text;
+        t.styled = None;
+        t.count = None;
         t.encoding = d.encoding;
         if let Some(e) = d.line_ending {
             t.line_ending = e;
@@ -1891,48 +1931,22 @@ impl App {
         let (s, e) = ed.selection();
         let line = ed.line_from_char(s);
         let col = s - ed.line_index(line).unwrap_or(s) + 1;
-        let count = match self.settings.status_bar.count.as_str() {
+        let mode = self.settings.status_bar.count.as_str();
+        let count = match mode {
             "none" => String::new(),
             _ if t.large => "Count off for large files".to_string(),
-            mode => {
-                let text = &t.text;
-                let pos = Positions::new(text);
-                let (a, b) = if s != e {
-                    (pos.byte(s), pos.byte(e))
-                } else {
-                    (0, text.len())
-                };
-                let piece = &text[a.min(text.len())..b.min(text.len())];
-                // Markdown marks are not counted, in either view (README section 4).
-                let readable = if t.view != View::Plain && !t.large {
-                    let doc = markdown::parse(piece);
-                    markdown::readable_text(piece, &doc)
-                } else {
-                    piece.to_string()
-                };
-                let n = if mode == "characters" {
-                    markdown::count_chars(&readable)
-                } else {
-                    markdown::count_words(&readable)
-                };
-                let unit = if mode == "characters" {
-                    if n == 1 {
-                        "character"
-                    } else {
-                        "characters"
-                    }
-                } else if n == 1 {
-                    "word"
-                } else {
-                    "words"
-                };
-                if s != e {
-                    format!("{n} {unit} selected")
-                } else {
-                    format!("{n} {unit}")
-                }
+            _ if s != e => {
+                let pos = Positions::new(&t.text);
+                let (a, b) = (pos.byte(s), pos.byte(e));
+                format!("{} selected", count_text(t.text.get(a..b).unwrap_or(""), t.view, mode))
             }
+            // Counting takes long in a long note, so while typing `tick` does it.
+            _ => match &t.count {
+                Some((view, m, n)) if *view == t.view && m == mode => n.clone(),
+                _ => count_text(&t.text, t.view, mode),
+            },
         };
+        let fresh = (s == e && !t.large).then(|| (t.view, mode.to_string(), count.clone()));
         let message = if !w.status_message.is_empty() {
             w.status_message.clone()
         } else {
@@ -1954,6 +1968,10 @@ impl App {
         ui::set_status_parts(wi, &parts);
         let title = format!("{} - nihil", t.label());
         set_text(w.hwnd, &title);
+        if fresh.is_some() {
+            let active = self.windows[wi].active;
+            self.windows[wi].tabs[active].count = fresh;
+        }
     }
 
     // ---- actions --------------------------------------------------------------------------------------
@@ -2681,4 +2699,20 @@ fn recycle(hwnd: HWND, path: &Path) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// Words or characters, as the status bar shows them.
+fn count_text(text: &str, view: View, mode: &str) -> String {
+    // Markdown marks are not counted, in either view (README section 4).
+    let readable = if view != View::Plain {
+        markdown::readable_text(text, &markdown::parse(text))
+    } else {
+        text.to_string()
+    };
+    let (n, unit) = if mode == "characters" {
+        (markdown::count_chars(&readable), "character")
+    } else {
+        (markdown::count_words(&readable), "word")
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }

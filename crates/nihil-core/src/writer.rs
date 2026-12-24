@@ -37,16 +37,20 @@ struct Shared {
     /// Errors not yet shown: (path, message).
     errors: Vec<(PathBuf, String)>,
     conflicts: Vec<PathBuf>,
-    known: HashMap<PathBuf, Known>,
     /// How many writes of each file are queued or being done.
     waiting: HashMap<PathBuf, usize>,
 }
 
-impl Shared {
+/// What each file held. Locked while a note is checked and replaced, which can take long on
+/// a slow disk, so the window's thread must not wait for it while someone is typing.
+#[derive(Default)]
+struct Files(HashMap<PathBuf, Known>);
+
+impl Files {
     /// True if the file no longer holds what nihil last read or wrote. A file whose time
     /// changed but whose contents did not (a sync program can do that) is not changed.
     fn changed_outside(&mut self, path: &Path) -> io::Result<bool> {
-        let Some(known) = self.known.get_mut(path) else {
+        let Some(known) = self.0.get_mut(path) else {
             return Ok(false);
         };
         let modified = match std::fs::metadata(path) {
@@ -68,7 +72,9 @@ impl Shared {
 
 pub struct Writer {
     tx: Sender<Job>,
+    /// Only ever locked for a moment.
     shared: Arc<Mutex<Shared>>,
+    files: Arc<Mutex<Files>>,
 }
 
 fn hash(bytes: &[u8]) -> u64 {
@@ -82,12 +88,12 @@ fn modified(path: &Path) -> Option<SystemTime> {
 }
 
 /// Writes a note unless another program changed it. `Ok(false)` means it did.
-fn write_note(shared: &Mutex<Shared>, path: &Path, bytes: &[u8]) -> io::Result<bool> {
+fn write_note(files: &Mutex<Files>, path: &Path, bytes: &[u8]) -> io::Result<bool> {
     let tmp = write_temp(path, bytes)?;
     // The slow part is done. Held from the check to the end of the replacement, so the
     // window never sees the new file with the old record of it.
-    let mut s = shared.lock().unwrap();
-    match s.changed_outside(path) {
+    let mut f = files.lock().unwrap();
+    match f.changed_outside(path) {
         Ok(false) => {}
         other => {
             let _ = std::fs::remove_file(&tmp);
@@ -101,7 +107,7 @@ fn write_note(shared: &Mutex<Shared>, path: &Path, bytes: &[u8]) -> io::Result<b
         hash: Some(hash(bytes)),
         modified: modified(path),
     };
-    s.known.insert(path.to_path_buf(), known);
+    f.0.insert(path.to_path_buf(), known);
     Ok(true)
 }
 
@@ -109,7 +115,8 @@ impl Writer {
     pub fn start() -> Writer {
         let (tx, rx) = channel::<Job>();
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let sh = shared.clone();
+        let files = Arc::new(Mutex::new(Files::default()));
+        let (sh, fi) = (shared.clone(), files.clone());
         std::thread::Builder::new()
             .name("nihil-writer".into())
             .spawn(move || {
@@ -127,7 +134,7 @@ impl Writer {
                     let result = if outdated {
                         Ok(true)
                     } else if note {
-                        write_note(&sh, &path, &bytes)
+                        write_note(&fi, &path, &bytes)
                     } else {
                         atomic_write(&path, &bytes).map(|()| true)
                     };
@@ -147,7 +154,7 @@ impl Writer {
                 }
             })
             .expect("start writer thread");
-        Writer { tx, shared }
+        Writer { tx, shared, files }
     }
 
     fn queue(&self, path: &Path, job: Job) {
@@ -193,10 +200,11 @@ impl Writer {
     /// True if another program changed the file. Never waits: while a write of the file is
     /// queued or under way the answer is no, and the write itself checks.
     pub fn changed_outside(&self, path: &Path) -> bool {
-        match self.shared.try_lock() {
-            Ok(mut s) => {
-                !s.waiting.contains_key(path) && s.changed_outside(path).unwrap_or(false)
-            }
+        if self.shared.lock().unwrap().waiting.contains_key(path) {
+            return false;
+        }
+        match self.files.try_lock() {
+            Ok(mut f) => f.changed_outside(path).unwrap_or(false),
             Err(TryLockError::WouldBlock) => false,
             Err(e) => panic!("{e}"),
         }
@@ -210,21 +218,25 @@ impl Writer {
             hash: bytes.map(hash),
             modified,
         };
+        self.files
+            .lock()
+            .unwrap()
+            .0
+            .insert(path.to_path_buf(), known);
         let mut s = self.shared.lock().unwrap();
         s.conflicts.retain(|p| p != path);
-        s.known.insert(path.to_path_buf(), known);
     }
 
     pub fn renamed(&self, from: &Path, to: &Path) {
-        let mut s = self.shared.lock().unwrap();
-        if let Some(k) = s.known.remove(from) {
-            s.known.insert(to.to_path_buf(), k);
+        let mut f = self.files.lock().unwrap();
+        if let Some(k) = f.0.remove(from) {
+            f.0.insert(to.to_path_buf(), k);
         }
     }
 
     pub fn forget(&self, path: &Path) {
+        self.files.lock().unwrap().0.remove(path);
         let mut s = self.shared.lock().unwrap();
-        s.known.remove(path);
         s.conflicts.retain(|p| p != path);
     }
 }
@@ -328,6 +340,17 @@ mod tests {
         assert_eq!(w.take_errors().len(), 1);
         assert_eq!(fs::read(temp_path(&p)).unwrap(), b"text");
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Replacing a file can take long on a slow disk. Typing must not wait for it.
+    #[test]
+    fn a_slow_replacement_does_not_hold_up_the_window() {
+        let w = Writer::start();
+        let p = PathBuf::from("a.md");
+        let _slow = w.files.lock().unwrap();
+        assert!(w.take_errors().is_empty() && w.take_conflicts().is_empty());
+        assert!(!w.failed(&p) && !w.changed_outside(&p));
+        w.queue(&p, Job::Barrier(channel().0));
     }
 
     #[test]

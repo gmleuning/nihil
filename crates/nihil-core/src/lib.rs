@@ -10,6 +10,7 @@ pub mod find;
 pub mod index;
 pub mod markdown;
 pub mod menus;
+pub mod restyle;
 pub mod session;
 pub mod settings;
 pub mod settings_edit;
