@@ -16,3 +16,4 @@ pub mod settings_edit;
 pub mod shortcut;
 pub mod textfile;
 pub mod utf16;
+pub mod writer;

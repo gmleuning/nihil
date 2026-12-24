@@ -1503,6 +1503,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let a = app();
             a.write_everything_now();
             a.save_index();
+            a.writer.flush();
             1
         }
         WM_ENDSESSION => 0,

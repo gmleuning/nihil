@@ -183,15 +183,28 @@ pub fn name_words(text: &str, max_chars: usize) -> String {
 /// Writes a file safely: to a temporary file beside it, flushed to disk, then renamed over
 /// the original in one step (README 5.3). A crash at any point leaves the old version.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = temp_path(path);
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
+    let tmp = write_temp(path, bytes)?;
     // On Windows, std::fs::rename uses MoveFileExW with MOVEFILE_REPLACE_EXISTING.
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// The first half of [`atomic_write`]: the whole text, flushed to disk, in the temporary
+/// file beside `path`. A file that could not be written whole is removed.
+pub fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let tmp = temp_path(path);
+    let write = || {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    };
+    match write() {
+        Ok(()) => Ok(tmp),
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             Err(e)

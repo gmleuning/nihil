@@ -119,6 +119,8 @@ nihil works like Obsidian in one respect: there is no hidden session store. Ever
 
 - Each write goes to a temporary file beside the note, is flushed to disk, and then replaces the note in one step (write, flush, rename). A crash in the middle leaves the previous version intact.
 - On start, a leftover temporary file newer than its note is offered as the recovered version rather than discarded.
+- If the last step fails (another program is holding the note, for example), the temporary file is kept until a later try succeeds, so the newest text is on disk either way.
+- A crash is recorded in `crash.log` beside the settings file: the time, the build and the place in the code, never any text from a note.
 - If a note cannot be read on start, nihil opens everything else, says which note could not be opened, and leaves the file where it is.
 
 ### 5.4 Where the session folder lives
@@ -143,6 +145,7 @@ A tab can also hold a file from anywhere on disk (opened from Explorer or the op
 - **Many tabs.** Hundreds of restored tabs must not slow the start. Only the active tab's text is loaded at start; the others load when first shown. Memory grows with what is open and viewed, not with how many tabs exist.
 - **Very large files.** nihil is not meant for big files. Above 10 megabytes (the default, changeable in the settings file), nihil does not open the file straight away. It shows a warning with the file's size and three choices: open it in nihil anyway, open it in Windows Notepad instead, or cancel. If opened in nihil, the file is never copied into the session folder (the file itself is the copy), and Markdown display and word wrap are off for that tab. Even then the window must not freeze.
 - **A file changed on disk.** If a file open in a tab is changed by another program and the tab has no unsaved changes, the tab reloads silently and says so in the status bar. If the tab does have unsaved changes, nothing is overwritten: the app shows a notice offering to reload (discarding the tab's changes), keep the tab's version, or open the disk version in a new tab to compare.
+- **A note changed on disk while it is being edited.** nihil compares the note's file with what it last read or wrote just before every write, and does not write over a change it has not seen; it asks, as above. When there is no time to ask (the tab or nihil is closing), the tab's text goes to `name (this tab's version).md` and both versions are kept.
 - **The file was moved, renamed or deleted.** The tab keeps its text, is marked as having no file on disk, and saving asks where to save.
 - **The file is on a drive that is not available** (unplugged disk, offline cloud drive, network folder). The tab keeps its text and its file path, and saving retries or asks for a new location.
 - **Two windows editing the same session.** Each window owns its own tabs; the index records which window each tab belongs to so that neither overwrites the other.

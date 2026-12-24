@@ -11,7 +11,6 @@ use crate::render::{self, Palette, RenderInput, View};
 use crate::richedit::{Editor, Positions};
 use crate::ui;
 use crate::win::*;
-use crate::writer::Writer;
 use nihil_core::actions::Action;
 use nihil_core::edit::{self, Edit};
 use nihil_core::find::{self, Search};
@@ -20,6 +19,7 @@ use nihil_core::markdown::{self, Doc, FoldMark};
 use nihil_core::session::{self, SessionFolder};
 use nihil_core::settings::{Binding, Keymap, Settings};
 use nihil_core::textfile::{self, Encoding, LineEnding};
+use nihil_core::writer::Writer;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Foundation::HWND;
@@ -180,6 +180,8 @@ pub struct App {
     pub last_window: u32,
     pub index_dirty: bool,
     pub last_index_write: Instant,
+    /// The index as last queued, so that an unchanged one is not written again.
+    pub last_index: String,
     pub last_disk_check: Instant,
     pub prompting: bool,
     pub exiting: bool,
@@ -241,6 +243,7 @@ impl App {
             last_window: 0,
             index_dirty: false,
             last_index_write: Instant::now(),
+            last_index: String::new(),
             last_disk_check: Instant::now(),
             prompting: false,
             exiting: false,
@@ -539,7 +542,7 @@ impl App {
             }
             match self.session.create_working_copy(&path, &bytes) {
                 Ok(wc) => {
-                    self.writer.note_written(wc.clone());
+                    self.writer.note_read(&wc, Some(&bytes), mtime(&wc));
                     t.file = Some(wc);
                 }
                 Err(e) => {
@@ -631,7 +634,15 @@ impl App {
         } else {
             t.file.clone()
         };
-        let decoded = match source.as_ref().map(|p| read_with_retry(p)) {
+        let modified = source.as_deref().and_then(mtime);
+        let read = source.as_ref().map(|p| read_with_retry(p));
+        // From here on, a change to the note's file by another program is noticed.
+        if let (Some(r), Some(f)) = (&read, &t.file) {
+            if source.as_ref() == Some(f) {
+                self.writer.note_read(f, r.as_deref().ok(), modified);
+            }
+        }
+        let decoded = match read {
             Some(Ok(b)) => textfile::decode(&b),
             Some(Err(_)) if t.file.as_ref().is_some_and(|f| !f.exists()) => textfile::decode(b""),
             Some(Err(e)) => {
@@ -669,8 +680,11 @@ impl App {
         if let (Some(f), Some(src)) = (&t.file, &source) {
             if src != f && !self.read_only {
                 if let Ok(bytes) = read_with_retry(src) {
+                    let modified = mtime(f);
                     if std::fs::read(f).ok().as_deref() != Some(bytes.as_slice()) {
                         self.writer.write(f.clone(), bytes);
+                    } else {
+                        self.writer.note_read(f, Some(&bytes), modified);
                     }
                 }
             }
@@ -811,7 +825,12 @@ impl App {
         {
             self.windows[wi].split = None;
         }
-        self.write_tab_now(wi, ti);
+        if shut {
+            self.write_tab_now(wi, ti);
+        } else {
+            self.write_tab(wi, ti);
+            self.writer.flush();
+        }
         let mut t = self.windows[wi].tabs.remove(ti);
         if let Some(mut ed) = t.editor.take() {
             ed.destroy();
@@ -903,12 +922,16 @@ impl App {
         if t.original.is_some() || self.read_only {
             return Ok(());
         }
-        let Some(f) = t.file.clone() else { return Ok(()) };
         self.write_tab_now(wi, ti);
+        let Some(f) = self.windows[wi].tabs[ti].file.clone() else {
+            return Ok(());
+        };
+        if self.writer.failed(&f) {
+            return Err("its text could not be saved yet".into());
+        }
         let newp = self.session.rename_note(&f, typed)?;
         if newp != f {
-            self.writer.forget(&f);
-            self.writer.note_written(newp.clone());
+            self.writer.renamed(&f, &newp);
             self.windows[wi].tabs[ti].file = Some(newp);
             ui::refresh_tabs(wi);
             self.index_dirty = true;
@@ -961,6 +984,7 @@ impl App {
         self.exiting = true;
         self.write_everything_now();
         self.save_index();
+        self.writer.flush();
         let hwnds: Vec<HWND> = self.windows.iter().map(|w| w.hwnd).collect();
         for h in hwnds {
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(h) };
@@ -1192,13 +1216,15 @@ impl App {
             && text.lines().any(|l| !l.trim().is_empty())
         {
             self.writer.flush();
+            if self.writer.failed(&f) {
+                return;
+            }
             match self
                 .session
                 .name_if_unnamed(&f, &text, self.settings.session.note_name_length)
             {
                 Ok(Some(newp)) => {
-                    self.writer.forget(&f);
-                    self.writer.note_written(newp.clone());
+                    self.writer.renamed(&f, &newp);
                     self.windows[wi].tabs[ti].file = Some(newp);
                     ui::refresh_tabs(wi);
                     ui::sync_title(wi, true);
@@ -1214,6 +1240,52 @@ impl App {
     pub fn write_tab_now(&mut self, wi: usize, ti: usize) {
         self.write_tab(wi, ti);
         self.writer.flush();
+        self.keep_both_versions();
+    }
+
+    /// For notes another program changed, when there is no time to ask: the tab's text goes
+    /// to a new file in `open`, which the tab holds from then on. The other version keeps
+    /// the note's name, and is a tab of its own at the next start.
+    fn keep_both_versions(&mut self) {
+        for path in self.writer.take_conflicts() {
+            for wi in 0..self.windows.len() {
+                for ti in 0..self.windows[wi].tabs.len() {
+                    if self.windows[wi].tabs[ti].file.as_ref() == Some(&path) {
+                        self.keep_tab_version_aside(wi, ti);
+                    }
+                }
+            }
+        }
+    }
+
+    fn keep_tab_version_aside(&mut self, wi: usize, ti: usize) {
+        let t = &mut self.windows[wi].tabs[ti];
+        let (Some(f), Some(ed)) = (t.file.clone(), t.editor) else {
+            return;
+        };
+        let name = f
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (stem, ext) = session::split_ext(&name);
+        let aside = self
+            .session
+            .unique_name(&format!("{stem} (this tab's version)"), ext, None);
+        let aside = f.with_file_name(aside);
+        t.file = Some(aside.clone());
+        t.pending_write = false;
+        t.first_pending = None;
+        let bytes = textfile::encode(&ed.text(), t.encoding, t.line_ending);
+        self.writer.forget(&f);
+        self.writer.write(aside, bytes);
+        self.writer.flush();
+        ui::refresh_tabs(wi);
+        ui::sync_title(wi, true);
+        self.index_dirty = true;
+        self.set_status(
+            wi,
+            &format!("{name} was changed by another program. Both versions are in the session folder."),
+        );
     }
 
     pub fn write_everything_now(&mut self) {
@@ -1223,6 +1295,7 @@ impl App {
             }
         }
         self.writer.flush();
+        self.keep_both_versions();
     }
 
     pub fn save_index(&mut self) {
@@ -1278,12 +1351,11 @@ impl App {
                 });
             }
         }
-        if let Err(e) = session::atomic_write(&self.session.index_path(), idx.to_text().as_bytes())
-        {
-            if let Some(w) = self.windows.first() {
-                let _ = w;
-                self.set_status(0, &format!("Could not write the session index: {e}"));
-            }
+        let text = idx.to_text();
+        if text != self.last_index {
+            self.writer
+                .write_own(self.session.index_path(), text.clone().into_bytes());
+            self.last_index = text;
         }
         self.index_dirty = false;
         self.last_index_write = Instant::now();
@@ -1303,8 +1375,17 @@ impl App {
             }
             let _ = ed;
             self.windows[wi].tabs[ti].pending_write = true;
-            self.write_tab_now(wi, ti);
-            self.set_status(wi, "Saved");
+            self.write_tab(wi, ti);
+            self.writer.flush();
+            let saved = self.windows[wi].tabs[ti]
+                .file
+                .as_ref()
+                .is_some_and(|f| !self.writer.failed(f));
+            if saved {
+                self.set_status(wi, "Saved");
+            } else {
+                self.report_writes();
+            }
             return;
         }
         let original = t.original.clone().unwrap();
@@ -1438,7 +1519,25 @@ impl App {
                 }
             }
         }
+        self.report_writes();
+        if now - self.last_disk_check >= Duration::from_secs(2) {
+            self.last_disk_check = now;
+            self.check_disk();
+        }
+        if self.index_dirty && now - self.last_index_write >= Duration::from_secs(3) {
+            self.save_index();
+        }
+    }
+
+    /// Shows writes that failed, and asks about notes that another program changed.
+    fn report_writes(&mut self) {
+        let now = Instant::now();
         for (path, err) in self.writer.take_errors() {
+            if path == self.session.index_path() {
+                // Write it again next time, even if it is the same.
+                self.last_index.clear();
+                self.index_dirty = true;
+            }
             if let Some(wi) = self.target_window() {
                 self.set_status(
                     wi,
@@ -1459,12 +1558,19 @@ impl App {
                 }
             }
         }
-        if now - self.last_disk_check >= Duration::from_secs(2) {
-            self.last_disk_check = now;
-            self.check_disk();
+        // One question at a time: while one is open, conflicts wait in the writer.
+        if self.prompting {
+            return;
         }
-        if self.index_dirty && now - self.last_index_write >= Duration::from_secs(3) {
-            self.save_index();
+        for path in self.writer.take_conflicts() {
+            let found = self.windows.iter().enumerate().find_map(|(wi, w)| {
+                let ti = w.tabs.iter().position(|t| t.file.as_ref() == Some(&path))?;
+                Some((wi, ti))
+            });
+            if let Some((wi, ti)) = found {
+                self.windows[wi].tabs[ti].pending_write = true;
+                self.on_changed_on_disk(wi, ti, &path, false);
+            }
         }
     }
 
@@ -1500,12 +1606,8 @@ impl App {
             // A note changed by another program (for example, synced from another computer).
             let t = &self.windows[wi].tabs[ti];
             if let (None, Some(f)) = (&t.original, t.file.clone()) {
-                let written = self.writer.last_written(&f);
-                let now_m = mtime(&f);
-                if let (Some(w), Some(n)) = (written, now_m) {
-                    if n != w {
-                        self.on_changed_on_disk(wi, ti, &f, false);
-                    }
+                if self.writer.changed_outside(&f) {
+                    self.on_changed_on_disk(wi, ti, &f, false);
                 }
             }
         }
@@ -1530,6 +1632,7 @@ impl App {
             );
             return;
         }
+        let id = t.id;
         self.prompting = true;
         let choice = dialogs::choose(
             self.windows[wi].hwnd,
@@ -1537,7 +1640,7 @@ impl App {
             &format!("{name} was changed by another program"),
             "This tab also has changes of its own. Nothing has been overwritten.",
             &[
-                (1, "Keep this tab's version"),
+                (1, "Keep this tab's version, replacing the other"),
                 (2, "Reload, discarding this tab's changes"),
                 (3, "Open the disk version in a new tab to compare"),
             ],
@@ -1545,22 +1648,39 @@ impl App {
             1,
         );
         self.prompting = false;
+        // Tabs may have been opened, moved or closed while the question was up.
+        let Some((wi, ti)) = self.find_tab(id) else {
+            return;
+        };
         match choice {
             2 => {
                 self.reload_from(wi, ti, path);
             }
             3 => {
-                let bytes = std::fs::read(path).unwrap_or_default();
-                if let Ok(p) = self.session.create_note() {
-                    let _ = session::atomic_write(&p, &bytes);
-                    let mut t = self.alloc_tab();
-                    t.file = Some(p);
-                    t.view = self.default_view(&t);
-                    self.insert_tab(wi, t);
+                // The other version is only replaced once there is a copy of it.
+                let copy = read_with_retry(path).and_then(|bytes| {
+                    let p = self.session.create_note()?;
+                    session::atomic_write(&p, &bytes)?;
+                    Ok(p)
+                });
+                match copy {
+                    Ok(p) => {
+                        self.acknowledge_disk(wi, ti, path, is_original);
+                        let mut t = self.alloc_tab();
+                        t.file = Some(p);
+                        t.view = self.default_view(&t);
+                        self.insert_tab(wi, t);
+                    }
+                    Err(e) => dialogs::warn(
+                        self.windows[wi].hwnd,
+                        &format!("Could not open the disk version of {name}:\n{e}"),
+                    ),
                 }
-                self.acknowledge_disk(wi, ti, path, is_original);
             }
-            _ => self.acknowledge_disk(wi, ti, path, is_original),
+            1 => self.acknowledge_disk(wi, ti, path, is_original),
+            // Cancelled: nothing is replaced.
+            _ if is_original => self.acknowledge_disk(wi, ti, path, is_original),
+            _ => self.keep_tab_version_aside(wi, ti),
         }
     }
 
@@ -1569,13 +1689,17 @@ impl App {
             if is_original {
                 t.original_mtime = mtime(path);
             } else {
-                self.writer.note_written(path.to_path_buf());
+                let modified = mtime(path);
+                if let Ok(bytes) = read_with_retry(path) {
+                    self.writer.note_read(path, Some(&bytes), modified);
+                }
                 t.pending_write = true;
             }
         }
     }
 
     fn reload_from(&mut self, wi: usize, ti: usize, path: &Path) {
+        let modified = mtime(path);
         let Ok(bytes) = read_with_retry(path) else {
             return;
         };
@@ -1597,7 +1721,7 @@ impl App {
                 self.writer.write(f, bytes);
             }
         } else {
-            self.writer.note_written(path.to_path_buf());
+            self.writer.note_read(path, Some(&bytes), modified);
         }
         let t = &mut self.windows[wi].tabs[ti];
         t.pending_write = false;

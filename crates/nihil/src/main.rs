@@ -8,6 +8,8 @@ mod app;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
+mod crash;
+#[cfg(windows)]
 mod dialogs;
 #[cfg(windows)]
 mod home;
@@ -23,8 +25,6 @@ mod settings_page;
 mod ui;
 #[cfg(windows)]
 mod win;
-#[cfg(windows)]
-mod writer;
 
 #[cfg(not(windows))]
 fn main() {
@@ -63,6 +63,7 @@ mod windows_main {
     pub fn run() {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let settings_path = settings_path();
+        crate::crash::log_to(settings_path.with_file_name("crash.log"));
 
         // Used by an installer or by hand.
         if args.iter().any(|a| a == "--unregister") {

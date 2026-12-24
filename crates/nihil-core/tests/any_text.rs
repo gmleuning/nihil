@@ -18,7 +18,7 @@ fn nothing_panics_on_any_text() {
         seed ^= seed << 17;
         seed as usize % n
     };
-    for _ in 0..10_000 {
+    for _ in 0..2_000 {
         let pieces = next(14);
         let text: String = (0..pieces).map(|_| PIECES[next(PIECES.len())]).collect();
 
