@@ -757,9 +757,9 @@ impl App {
         self.remove_tab(wi, ti, false);
     }
 
-    /// Deletes a tab's file in `open` for good, with no question (the start page's
-    /// delete asks). For a file from elsewhere only nihil's working copy goes; the
-    /// original is never touched.
+    /// Sends a tab's file in `open` to the Windows Recycle Bin, with no question (the start
+    /// page's delete, which is for good, asks). For a file from elsewhere only nihil's working
+    /// copy goes; the original is never touched.
     pub fn trash_note(&mut self, wi: usize, ti: usize) {
         if self.read_only || ti >= self.windows[wi].tabs.len() {
             return;
@@ -768,15 +768,28 @@ impl App {
         self.discard_tab(wi, ti);
         // Only ever a file inside the session folder.
         if let Some(f) = file.filter(|f| f.starts_with(&self.session.root)) {
-            if let Err(e) = std::fs::remove_file(&f) {
-                if f.exists() {
-                    dialogs::warn(
-                        self.windows[wi].hwnd,
-                        &format!("Could not delete {}:\n{e}", f.display()),
-                    );
+            let hwnd = self.windows.get(wi).map(|w| w.hwnd).unwrap_or(std::ptr::null_mut());
+            match recycle(hwnd, &f) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(session::temp_path(&f));
+                    if let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                        if wi < self.windows.len() {
+                            self.set_status(wi, &format!("{} is in the Recycle Bin", session::tab_label(&name)));
+                        }
+                    }
+                }
+                Err(e) => {
+                    if f.exists() {
+                        dialogs::warn(
+                            hwnd,
+                            &format!(
+                                "Could not move {} to the Recycle Bin ({e}). It is still in the session folder and comes back as a tab at the next start.",
+                                f.display()
+                            ),
+                        );
+                    }
                 }
             }
-            let _ = std::fs::remove_file(session::temp_path(&f));
         }
     }
 
@@ -2428,4 +2441,31 @@ pub fn read_with_retry(p: &Path) -> std::io::Result<Vec<u8>> {
         }
     }
     Err(last.unwrap())
+}
+
+/// Moves a file to the Recycle Bin. Windows asks first only where it can't (a drive with no
+/// Recycle Bin, or a file too big for it), since there the file would be gone for good.
+fn recycle(hwnd: HWND, path: &Path) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::*;
+    // A list of paths, each ending in a null, and the list ending in another.
+    let mut from: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
+    from.extend([0, 0]);
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd,
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    let r = unsafe { SHFileOperationW(&mut op) };
+    if r != 0 {
+        Err(format!("error {r:#x}"))
+    } else if op.fAnyOperationsAborted != 0 {
+        Err("cancelled".into())
+    } else {
+        Ok(())
+    }
 }
