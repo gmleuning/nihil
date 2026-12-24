@@ -11,18 +11,28 @@ use std::time::SystemTime;
 /// The log starts over at this size.
 const MAX_BYTES: u64 = 64 * 1024;
 
+static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// Costs nothing until nihil crashes.
 pub fn log_to(path: PathBuf) {
+    let _ = LOG.set(path.clone());
     std::panic::set_hook(Box::new(move |info| {
         let place = info
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
             .unwrap_or_default();
-        let _ = append(&path, &place);
+        let _ = append(&path, &format!("crashed at {place}"));
     }));
 }
 
-fn append(path: &Path, place: &str) -> std::io::Result<()> {
+/// Records something that went wrong without closing nihil. Never include note text.
+pub fn note(what: &str) {
+    if let Some(p) = LOG.get() {
+        let _ = append(p, what);
+    }
+}
+
+fn append(path: &Path, what: &str) -> std::io::Result<()> {
     let full = std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES);
     let built = std::env::current_exe()
         .and_then(std::fs::metadata)
@@ -36,7 +46,7 @@ fn append(path: &Path, place: &str) -> std::io::Result<()> {
         .open(path)?;
     writeln!(
         f,
-        "{}  nihil {} (program file dated {}) crashed at {place}",
+        "{}  nihil {} (program file dated {}) {what}",
         human_time(Some(SystemTime::now())),
         env!("CARGO_PKG_VERSION"),
         human_time(built),

@@ -50,6 +50,8 @@ pub struct Tab {
     pub last_edit: Option<Instant>,
     pub first_pending: Option<Instant>,
     pub render_due: Option<Instant>,
+    /// An input method is composing a syllable. The note must not be restyled meanwhile.
+    pub composing: bool,
     /// The Markdown as of the last render. Its offsets are into the text as it was then, so
     /// they must not be used to slice `text`, which is updated on every keystroke.
     pub doc: Option<Doc>,
@@ -86,6 +88,7 @@ impl Tab {
             last_edit: None,
             first_pending: None,
             render_due: None,
+            composing: false,
             doc: None,
             fold_marks: Vec::new(),
             text_len: 0,
@@ -1137,6 +1140,12 @@ impl App {
         self.update_status(wi);
     }
 
+    pub fn set_composing(&mut self, editor: HWND, on: bool) {
+        if let Some((wi, ti)) = self.find_editor(editor) {
+            self.windows[wi].tabs[ti].composing = on;
+        }
+    }
+
     pub fn on_selection_change(&mut self, wi: usize, ti: usize) {
         let t = &mut self.windows[wi].tabs[ti];
         let Some(ed) = t.editor else { return };
@@ -1157,9 +1166,15 @@ impl App {
     pub fn render_now(&mut self, wi: usize, ti: usize) {
         let s = &self.settings;
         let pal = self.palette;
-        let t = &mut self.windows[wi].tabs[ti];
+        let mut t = &mut self.windows[wi].tabs[ti];
         let Some(ed) = t.editor else { return };
         t.render_due = None;
+        // Restyling selects each part of the note in turn, so a syllable finished during it
+        // would replace what is selected.
+        if t.composing || ed.has_composition_string() {
+            ed.finish_composition();
+            t = &mut self.windows[wi].tabs[ti];
+        }
         if t.text.len() != 0 || ed.len() != 0 {
             t.text = ed.text();
         }
@@ -1187,6 +1202,14 @@ impl App {
             folds: &folds,
         };
         render::render(&ed, &input, s, &pal);
+        // Styling never changes text. If something else did meanwhile, put it back.
+        if ed.text() != t.text {
+            crate::crash::note("the text changed while it was being restyled; put back");
+            ed.set_text(&t.text);
+            let caret = t.caret.min(ed.len());
+            ed.set_selection(caret, caret);
+            t.render_due = Some(Instant::now());
+        }
     }
 
     // ---- writing ------------------------------------------------------------------------------
@@ -1506,7 +1529,9 @@ impl App {
         for wi in 0..self.windows.len() {
             for ti in 0..self.windows[wi].tabs.len() {
                 let t = &self.windows[wi].tabs[ti];
-                if t.render_due.is_some_and(|d| d <= now) {
+                // A syllable being composed is left alone; styling waits until it is done.
+                let composing = t.composing || t.editor.is_some_and(|e| e.has_composition_string());
+                if t.render_due.is_some_and(|d| d <= now) && !composing {
                     self.render_now(wi, ti);
                 }
                 let t = &self.windows[wi].tabs[ti];
@@ -1624,7 +1649,10 @@ impl App {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if !has_changes {
+        // A file that is suddenly empty may be half written, or damaged. The tab's text could
+        // be the only copy left, so it is never thrown away unasked.
+        let emptied = !t.text.is_empty() && std::fs::metadata(path).is_ok_and(|m| m.len() == 0);
+        if !has_changes && !emptied {
             self.reload_from(wi, ti, path);
             self.set_status(
                 wi,
@@ -1637,8 +1665,16 @@ impl App {
         let choice = dialogs::choose(
             self.windows[wi].hwnd,
             "nihil",
-            &format!("{name} was changed by another program"),
-            "This tab also has changes of its own. Nothing has been overwritten.",
+            &if emptied {
+                format!("{name} was emptied by another program")
+            } else {
+                format!("{name} was changed by another program")
+            },
+            if emptied {
+                "This tab still has its text. Nothing has been overwritten."
+            } else {
+                "This tab also has changes of its own. Nothing has been overwritten."
+            },
             &[
                 (1, "Keep this tab's version, replacing the other"),
                 (2, "Reload, discarding this tab's changes"),
@@ -1706,6 +1742,7 @@ impl App {
         let d = textfile::decode(&bytes);
         let t = &mut self.windows[wi].tabs[ti];
         let Some(ed) = t.editor else { return };
+        ed.finish_composition();
         let sel = ed.selection();
         ed.set_text(&d.text);
         ed.set_selection(sel.0.min(ed.len()), sel.0.min(ed.len()));
@@ -1892,7 +1929,17 @@ impl App {
 
     // ---- actions --------------------------------------------------------------------------------------
 
+    /// Commands may move the selection, so a syllable being composed is finished first.
+    fn finish_composition(&mut self, wi: usize) {
+        if let Some(ed) = self.active_editor(wi) {
+            if ed.has_composition_string() {
+                ed.finish_composition();
+            }
+        }
+    }
+
     pub fn run_binding(&mut self, wi: usize, b: Binding) {
+        self.finish_composition(wi);
         match b {
             Binding::Action(a) => self.run(wi, a),
             Binding::Style(i) => {
@@ -1909,6 +1956,7 @@ impl App {
             return;
         }
         self.windows[wi].status_message.clear();
+        self.finish_composition(wi);
         if self.windows[wi].home && a.needs_tab() {
             return;
         }

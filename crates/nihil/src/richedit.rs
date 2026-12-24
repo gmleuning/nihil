@@ -60,6 +60,11 @@ pub const EM_SETZOOM: u32 = WM_USER + 225;
 
 pub const ENM_CHANGE: u32 = 0x0000_0001;
 pub const ENM_SELCHANGE: u32 = 0x0008_0000;
+// Sent by Windows 8 and later.
+pub const ENM_STARTCOMPOSITION: u32 = 0x1000_0000;
+pub const ENM_ENDCOMPOSITION: u32 = 0x2000_0000;
+pub const EN_STARTCOMPOSITION: u32 = 0x0713;
+pub const EN_ENDCOMPOSITION: u32 = 0x0714;
 pub const EN_CHANGE: u32 = 0x0300;
 pub const EN_SELCHANGE: u32 = 0x0702;
 
@@ -264,7 +269,7 @@ impl Editor {
             hwnd,
             EM_SETEVENTMASK,
             0,
-            (ENM_CHANGE | ENM_SELCHANGE) as isize,
+            (ENM_CHANGE | ENM_SELCHANGE | ENM_STARTCOMPOSITION | ENM_ENDCOMPOSITION) as isize,
         );
         let mut doc = std::ptr::null_mut();
         unsafe {
@@ -331,6 +336,34 @@ impl Editor {
         self.tom(VT_UNDO, Some(TOM_RESUME));
         self.tom(VT_UNFREEZE, None);
         send(self.hwnd, EM_SETEVENTMASK, 0, mask);
+    }
+
+    /// True while the input method holds a syllable that is not finished.
+    pub fn has_composition_string(&self) -> bool {
+        use windows_sys::Win32::UI::Input::Ime::*;
+        unsafe {
+            let imc = ImmGetContext(self.hwnd);
+            if imc.is_null() {
+                return false;
+            }
+            let n = ImmGetCompositionStringW(imc, GCS_COMPSTR, std::ptr::null_mut(), 0);
+            ImmReleaseContext(self.hwnd, imc);
+            n > 0
+        }
+    }
+
+    /// Finishes the syllable being composed, where it stands. Must be called before nihil
+    /// moves the selection: finishing it later puts it in place of whatever is selected
+    /// then, which can be the whole note.
+    pub fn finish_composition(&self) {
+        use windows_sys::Win32::UI::Input::Ime::*;
+        unsafe {
+            let imc = ImmGetContext(self.hwnd);
+            if !imc.is_null() {
+                ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+                ImmReleaseContext(self.hwnd, imc);
+            }
+        }
     }
 
     pub fn len(&self) -> usize {

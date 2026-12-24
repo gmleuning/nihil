@@ -146,6 +146,7 @@ A tab can also hold a file from anywhere on disk (opened from Explorer or the op
 - **Very large files.** nihil is not meant for big files. Above 10 megabytes (the default, changeable in the settings file), nihil does not open the file straight away. It shows a warning with the file's size and three choices: open it in nihil anyway, open it in Windows Notepad instead, or cancel. If opened in nihil, the file is never copied into the session folder (the file itself is the copy), and Markdown display and word wrap are off for that tab. Even then the window must not freeze.
 - **A file changed on disk.** If a file open in a tab is changed by another program and the tab has no unsaved changes, the tab reloads silently and says so in the status bar. If the tab does have unsaved changes, nothing is overwritten: the app shows a notice offering to reload (discarding the tab's changes), keep the tab's version, or open the disk version in a new tab to compare.
 - **A note changed on disk while it is being edited.** nihil compares the note's file with what it last read or wrote just before every write, and does not write over a change it has not seen; it asks, as above. When there is no time to ask (the tab or nihil is closing), the tab's text goes to `name (this tab's version).md` and both versions are kept.
+- **A file emptied on disk.** If another program leaves the file empty, nihil asks before it empties the tab, even if the tab has no changes of its own.
 - **The file was moved, renamed or deleted.** The tab keeps its text, is marked as having no file on disk, and saving asks where to save.
 - **The file is on a drive that is not available** (unplugged disk, offline cloud drive, network folder). The tab keeps its text and its file path, and saving retries or asks for a new location.
 - **Two windows editing the same session.** Each window owns its own tabs; the index records which window each tab belongs to so that neither overwrites the other.
@@ -159,6 +160,7 @@ A tab can also hold a file from anywhere on disk (opened from Explorer or the op
 - Existing files keep their encoding, byte order mark and line-ending style (Windows carriage return plus line feed, or Unix line feed) exactly as found. The status bar shows both and lets you change them for a tab.
 - Files whose encoding cannot be detected open as UTF-8 with a notice, and are never silently converted.
 - Korean and other text entered through an input method editor must work correctly everywhere text is typed, including the find and replace boxes, with the composing syllable shown in place.
+- A note is never restyled while a syllable is being composed; the styling waits until it is finished. Restyling selects text, and an unfinished syllable replaces whatever is selected.
 - Pasting always inserts plain text. (Notepad's paste sometimes carries formatting; nihil never does.)
 - Mixed scripts, right-to-left text and long lines without breaks display correctly.
 

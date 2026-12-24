@@ -1076,6 +1076,14 @@ unsafe extern "system" fn editor_proc(
 ) -> LRESULT {
     let gutter = scale(hwnd, 18);
     match msg {
+        // Also told by EN_STARTCOMPOSITION and EN_ENDCOMPOSITION, but not by every input
+        // method and version of Windows.
+        WM_IME_STARTCOMPOSITION => app().set_composing(hwnd, true),
+        WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => {
+            let r = DefSubclassProc(hwnd, msg, wp, lp);
+            app().set_composing(hwnd, false);
+            return r;
+        }
         // Pasting always inserts plain text (README section 6).
         WM_PASTE => {
             send(hwnd, crate::richedit::EM_PASTESPECIAL, 13, 0);
@@ -1455,6 +1463,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if let Some((w2, t2)) = a.find_editor(hdr.hwndFrom) {
                     a.on_selection_change(w2, t2);
                 }
+            } else if hdr.code == crate::richedit::EN_STARTCOMPOSITION {
+                a.set_composing(hdr.hwndFrom, true);
+            } else if hdr.code == crate::richedit::EN_ENDCOMPOSITION {
+                a.set_composing(hdr.hwndFrom, false);
             }
             0
         }
