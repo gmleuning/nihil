@@ -1079,6 +1079,7 @@ unsafe extern "system" fn editor_proc(
         // Also told by EN_STARTCOMPOSITION and EN_ENDCOMPOSITION, but not by every input
         // method and version of Windows.
         WM_IME_STARTCOMPOSITION => app().set_composing(hwnd, true),
+        WM_IME_COMPOSITION => app().on_composition(hwnd),
         WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => {
             let r = DefSubclassProc(hwnd, msg, wp, lp);
             app().set_composing(hwnd, false);

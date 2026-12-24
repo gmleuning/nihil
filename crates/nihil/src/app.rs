@@ -52,6 +52,8 @@ pub struct Tab {
     pub render_due: Option<Instant>,
     /// An input method is composing a syllable. The note must not be restyled meanwhile.
     pub composing: bool,
+    /// An input method has touched the note, which RichEdit does not always report as a change.
+    pub check_text: bool,
     /// The Markdown as of the last render. Its offsets are into the text as it was then, so
     /// they must not be used to slice `text`, which is updated on every keystroke.
     pub doc: Option<Doc>,
@@ -89,6 +91,7 @@ impl Tab {
             first_pending: None,
             render_due: None,
             composing: false,
+            check_text: false,
             doc: None,
             fold_marks: Vec::new(),
             text_len: 0,
@@ -1143,6 +1146,28 @@ impl App {
     pub fn set_composing(&mut self, editor: HWND, on: bool) {
         if let Some((wi, ti)) = self.find_editor(editor) {
             self.windows[wi].tabs[ti].composing = on;
+            self.windows[wi].tabs[ti].check_text = true;
+        }
+    }
+
+    pub fn on_composition(&mut self, editor: HWND) {
+        if let Some((wi, ti)) = self.find_editor(editor) {
+            self.windows[wi].tabs[ti].check_text = true;
+        }
+    }
+
+    /// Notices text from an input method that came without a change notification, so that it
+    /// is saved like any other edit.
+    fn catch_up(&mut self, wi: usize, ti: usize) {
+        let t = &mut self.windows[wi].tabs[ti];
+        let Some(ed) = t.editor else { return };
+        if !t.check_text {
+            return;
+        }
+        // Until the syllable is finished it can change again.
+        t.check_text = t.composing || ed.has_composition_string();
+        if !t.large && ed.text() != t.text {
+            self.on_change(wi, ti);
         }
     }
 
@@ -1164,17 +1189,18 @@ impl App {
     }
 
     pub fn render_now(&mut self, wi: usize, ti: usize) {
-        let s = &self.settings;
         let pal = self.palette;
-        let mut t = &mut self.windows[wi].tabs[ti];
+        let t = &mut self.windows[wi].tabs[ti];
         let Some(ed) = t.editor else { return };
-        t.render_due = None;
         // Restyling selects each part of the note in turn, so a syllable finished during it
         // would replace what is selected.
         if t.composing || ed.has_composition_string() {
             ed.finish_composition();
-            t = &mut self.windows[wi].tabs[ti];
         }
+        self.catch_up(wi, ti);
+        let s = &self.settings;
+        let t = &mut self.windows[wi].tabs[ti];
+        t.render_due = None;
         if t.text.len() != 0 || ed.len() != 0 {
             t.text = ed.text();
         }
@@ -1219,9 +1245,11 @@ impl App {
         if self.read_only {
             return;
         }
-        let Some(t) = self.windows[wi].tabs.get_mut(ti) else {
+        if ti >= self.windows[wi].tabs.len() {
             return;
-        };
+        }
+        self.catch_up(wi, ti);
+        let t = &mut self.windows[wi].tabs[ti];
         if !t.pending_write {
             return;
         }
@@ -1528,6 +1556,7 @@ impl App {
         let max = Duration::from_millis(self.settings.session.autosave_max_interval_ms);
         for wi in 0..self.windows.len() {
             for ti in 0..self.windows[wi].tabs.len() {
+                self.catch_up(wi, ti);
                 let t = &self.windows[wi].tabs[ti];
                 // A syllable being composed is left alone; styling waits until it is done.
                 let composing = t.composing || t.editor.is_some_and(|e| e.has_composition_string());
