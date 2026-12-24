@@ -1153,9 +1153,16 @@ unsafe fn paint_gutter(hwnd: HWND, gutter: i32) {
     let old_brush = SelectObject(hdc, brush as _);
     let old_pen = SelectObject(hdc, pen as _);
     let u = (scale(hwnd, 6) / 2).max(2);
-    for &FoldMark { cp, level, folded } in marks {
+    // Only headings on screen: asking where each heading is takes long in a long note. The one
+    // before the first line may be a heading that wraps and has its start scrolled away.
+    let top = ed.line_index(ed.first_visible_line()).unwrap_or(0);
+    let first = marks.partition_point(|m| m.cp < top).saturating_sub(1);
+    for &FoldMark { cp, level, folded } in &marks[first..] {
         let (_, y) = ed.pos_from_char(cp);
-        if y < r.top - 80 || y > r.bottom {
+        if y > r.bottom {
+            break;
+        }
+        if y < r.top - 80 {
             continue;
         }
         // A small triangle, centred on the heading's line of text: pointing right when
