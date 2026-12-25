@@ -135,6 +135,8 @@ pub struct Styled {
     /// What the numbers in `cells` mean. The first is ordinary text.
     styles: Vec<Style>,
     cells: Vec<u16>,
+    /// Newly typed 한글 has a font that RichEdit chose; see [`reset_fonts`].
+    pub fonts_due: bool,
 }
 
 impl Styled {
@@ -213,7 +215,7 @@ fn line_format(heading: bool, quote: bool, s: &Settings) -> PARAFORMAT2 {
 }
 
 /// Where the code font is used.
-fn code_ranges(p: &Painter) -> Vec<(usize, usize)> {
+fn code_ranges(p: &Styled) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for (i, &c) in p.cells.iter().enumerate() {
         if p.styles[c as usize].code_font {
@@ -274,9 +276,9 @@ pub fn render(
     let old = styled
         .take()
         .filter(|o| o.basis == basis && o.cells.len() == len + 1 && o.styles.len() < 1000);
-    let (styles, have) = match old {
-        Some(o) => (o.styles, Some(o.cells)),
-        None => (vec![body_style(s, pal)], None),
+    let (styles, have, mut fonts_due) = match old {
+        Some(o) => (o.styles, Some(o.cells), o.fonts_due),
+        None => (vec![body_style(s, pal)], None, false),
     };
     let mut p = Painter {
         styles,
@@ -304,13 +306,15 @@ pub fn render(
     };
     let work = reset || !runs.is_empty();
     if work {
-        let edited_cjk = !reset && has_edited_cjk(input.text, &have);
-        apply(ed, &p, &have, &runs, reset, edited_cjk, s);
+        // Styling everything also sets every font.
+        fonts_due = !reset && (fonts_due || has_edited_cjk(input.text, &have));
+        apply(ed, &p, &have, &runs, reset, s);
     }
     *styled = Some(Styled {
         basis,
         styles: p.styles,
         cells: p.cells,
+        fonts_due,
     });
     work
 }
@@ -324,15 +328,27 @@ fn has_edited_cjk(text: &str, have: &[u16]) -> bool {
             .any(|(u, &h)| h == restyle::UNKNOWN && u >= 0x1100)
 }
 
-fn apply(
-    ed: &Editor,
-    p: &Painter,
-    have: &[u16],
-    runs: &[Run],
-    reset: bool,
-    edited_cjk: bool,
-    s: &Settings,
-) {
+/// RichEdit gives newly typed 한글 a font of its own, which makes the line taller. Only setting
+/// the font of the whole text takes that back, so code then gets its font again. This takes
+/// long in a long note, so it waits for a longer pause than other styling. With a lot of code
+/// it would take too long, and the line stays taller until the note is opened again.
+pub fn reset_fonts(ed: &Editor, styled: &mut Styled, s: &Settings) {
+    styled.fonts_due = false;
+    let code = code_ranges(styled);
+    if code.len() > 40 {
+        return;
+    }
+    let len = ed.len();
+    keeping_place(ed, || {
+        ed.format_all(&CHARFORMAT2W::new().face(&s.editor.font));
+        let cf = CHARFORMAT2W::new().face(&s.editor.code_font);
+        for (a, b) in code {
+            ed.format_range(a, b.min(len), &cf);
+        }
+    });
+}
+
+fn apply(ed: &Editor, p: &Painter, have: &[u16], runs: &[Run], reset: bool, s: &Settings) {
     let len = have.len() - 1;
     let line = |n: u16| p.styles.get(n as usize).map(|st| (st.heading, st.quote));
     // Lines whose own format differs, joined where they follow each other.
@@ -347,27 +363,10 @@ fn apply(
             _ => lines.push((r.start, r.end, want)),
         }
     }
-    ed.quietly(|| {
-        let sel = ed.selection();
-        let mut scroll = POINTL { x: 0, y: 0 };
-        crate::win::send(ed.hwnd, EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-
+    keeping_place(ed, || {
         if reset {
             ed.format_all(&char_format(&p.styles[0], s));
             ed.para_range(0, len, &line_format(false, false, s));
-        }
-        // RichEdit gives newly typed 한글 a font of its own, which makes the line taller. Only
-        // setting the font of the whole text takes that back, so code gets its font again.
-        // With a lot of code that would be slow, and the line stays taller until reopened.
-        if edited_cjk {
-            let code = code_ranges(p);
-            if code.len() <= 40 {
-                ed.format_all(&CHARFORMAT2W::new().face(&s.editor.font));
-                let cf = CHARFORMAT2W::new().face(&s.editor.code_font);
-                for (a, b) in code {
-                    ed.format_range(a, b.min(len), &cf);
-                }
-            }
         }
         for r in runs {
             let cf = char_format(&p.styles[r.style as usize], s);
@@ -378,6 +377,17 @@ fn apply(
             let last = if b > len { len } else { b - 1 };
             ed.para_range(a, last.max(a), &line_format(heading, quote, s));
         }
+    });
+}
+
+/// Runs `f`, which may move the selection, and puts the selection and scroll position back.
+fn keeping_place(ed: &Editor, f: impl FnOnce()) {
+    ed.quietly(|| {
+        let sel = ed.selection();
+        let mut scroll = POINTL { x: 0, y: 0 };
+        crate::win::send(ed.hwnd, EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+
+        f();
 
         ed.set_selection(sel.0, sel.1);
         crate::win::send(ed.hwnd, EM_SETSCROLLPOS, 0, &scroll as *const _ as isize);

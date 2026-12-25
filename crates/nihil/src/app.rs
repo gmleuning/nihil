@@ -1255,8 +1255,16 @@ impl App {
             folds: &folds,
         };
         let worked = render::render(&ed, &input, s, &pal, &mut t.styled);
-        // Styling never changes text. If something else did meanwhile, put it back.
-        if worked && ed.text() != t.text {
+        if worked {
+            self.check_styled_text(wi, ti);
+        }
+    }
+
+    /// Styling never changes text. If something else did meanwhile, puts it back.
+    fn check_styled_text(&mut self, wi: usize, ti: usize) {
+        let t = &mut self.windows[wi].tabs[ti];
+        let Some(ed) = t.editor else { return };
+        if ed.text() != t.text {
             crate::crash::note("the text changed while it was being restyled; put back");
             ed.set_text(&t.text);
             t.styled = None;
@@ -1264,6 +1272,16 @@ impl App {
             ed.set_selection(caret, caret);
             t.render_due = Some(Instant::now());
         }
+    }
+
+    /// Gives newly typed 한글 the note's font, once the person has stopped typing for a while.
+    fn reset_fonts(&mut self, wi: usize, ti: usize) {
+        let t = &mut self.windows[wi].tabs[ti];
+        let (Some(ed), Some(styled)) = (t.editor, &mut t.styled) else {
+            return;
+        };
+        render::reset_fonts(&ed, styled, &self.settings);
+        self.check_styled_text(wi, ti);
     }
 
     // ---- writing ------------------------------------------------------------------------------
@@ -1600,6 +1618,17 @@ impl App {
                 let composing = t.composing || t.editor.is_some_and(|e| e.has_composition_string());
                 if t.render_due.is_some_and(|d| d <= now) && !composing {
                     self.render_now(wi, ti);
+                }
+                let t = &self.windows[wi].tabs[ti];
+                if t.styled.as_ref().is_some_and(|st| st.fonts_due)
+                    // `text` is not kept up to date for large files.
+                    && !t.large
+                    && t.render_due.is_none()
+                    && !composing
+                    && t.last_edit
+                        .is_none_or(|e| now - e >= Duration::from_millis(1500))
+                {
+                    self.reset_fonts(wi, ti);
                 }
                 let t = &self.windows[wi].tabs[ti];
                 if t.pending_write {
