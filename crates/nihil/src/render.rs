@@ -212,6 +212,20 @@ fn line_format(heading: bool, quote: bool, s: &Settings) -> PARAFORMAT2 {
     pf
 }
 
+/// Where the code font is used.
+fn code_ranges(p: &Painter) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, &c) in p.cells.iter().enumerate() {
+        if p.styles[c as usize].code_font {
+            match out.last_mut() {
+                Some(r) if r.1 == i => r.1 = i + 1,
+                _ => out.push((i, i + 1)),
+            }
+        }
+    }
+    out
+}
+
 /// The styles of a note being worked out, one span on top of another.
 struct Painter {
     styles: Vec<Style>,
@@ -290,7 +304,8 @@ pub fn render(
     };
     let work = reset || !runs.is_empty();
     if work {
-        apply(ed, &p, &have, &runs, reset, s);
+        let edited_cjk = !reset && has_edited_cjk(input.text, &have);
+        apply(ed, &p, &have, &runs, reset, edited_cjk, s);
     }
     *styled = Some(Styled {
         basis,
@@ -300,7 +315,24 @@ pub fn render(
     work
 }
 
-fn apply(ed: &Editor, p: &Painter, have: &[u16], runs: &[Run], reset: bool, s: &Settings) {
+/// True if an edited line has 한글 or other East Asian text.
+fn has_edited_cjk(text: &str, have: &[u16]) -> bool {
+    have.contains(&restyle::UNKNOWN)
+        && text
+            .encode_utf16()
+            .zip(have)
+            .any(|(u, &h)| h == restyle::UNKNOWN && u >= 0x1100)
+}
+
+fn apply(
+    ed: &Editor,
+    p: &Painter,
+    have: &[u16],
+    runs: &[Run],
+    reset: bool,
+    edited_cjk: bool,
+    s: &Settings,
+) {
     let len = have.len() - 1;
     let line = |n: u16| p.styles.get(n as usize).map(|st| (st.heading, st.quote));
     // Lines whose own format differs, joined where they follow each other.
@@ -323,6 +355,19 @@ fn apply(ed: &Editor, p: &Painter, have: &[u16], runs: &[Run], reset: bool, s: &
         if reset {
             ed.format_all(&char_format(&p.styles[0], s));
             ed.para_range(0, len, &line_format(false, false, s));
+        }
+        // RichEdit gives newly typed 한글 a font of its own, which makes the line taller. Only
+        // setting the font of the whole text takes that back, so code gets its font again.
+        // With a lot of code that would be slow, and the line stays taller until reopened.
+        if edited_cjk {
+            let code = code_ranges(p);
+            if code.len() <= 40 {
+                ed.format_all(&CHARFORMAT2W::new().face(&s.editor.font));
+                let cf = CHARFORMAT2W::new().face(&s.editor.code_font);
+                for (a, b) in code {
+                    ed.format_range(a, b.min(len), &cf);
+                }
+            }
         }
         for r in runs {
             let cf = char_format(&p.styles[r.style as usize], s);
