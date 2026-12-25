@@ -1623,6 +1623,11 @@ impl App {
                 if t.styled.as_ref().is_some_and(|st| st.fonts_due)
                     // `text` is not kept up to date for large files.
                     && !t.large
+                    // Putting a selection back loses which end the cursor is at.
+                    && t.editor.is_some_and(|e| {
+                        let (start, end) = e.selection();
+                        start == end
+                    })
                     && t.render_due.is_none()
                     && !composing
                     && t.last_edit
